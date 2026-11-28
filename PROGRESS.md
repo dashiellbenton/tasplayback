@@ -6,8 +6,8 @@
 | 0 Build skeleton | Done |
 | 1 core | Done |
 | 2 Vertical slice (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
-| **3 GUI Tier 1 (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric)** | **Done** |
-| 4 Sound | not started |
+| 3 GUI Tier 1 (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
+| **4 Sound (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric)** | **Done** |
 | 5 Exporter | not started |
 | 6 Port all Fabric nodes | not started |
 | 7 Savestate/tickrate integrations | not started |
@@ -29,6 +29,78 @@ smoke mixin line (proving mixin + remapping work), and reached the title screen 
 | 26.3 | Fabric, Loom 1.19.4 (no remap), unobfuscated | 25 | ✅ | `net/minecraft/client/Minecraft` | ✅ | not yet (M6) | not yet (M6) | headless needs `SDL_VIDEO_FORCE_EGL=1` (see below) |
 
 Evidence: `docs/m0/smoke-contact-sheet.jpg` (title screens of all seven, in table order).
+
+## Milestone 4 report: sound on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
+
+### What works
+- **Recording.** Every sound the game starts is written to `sounds.bin` (format: `docs/tasp-format.md`,
+  "How the fields are filled"). The hook sits after the game resolved the variant, volume and pitch, so it
+  only reads the results; nothing re-rolls. Tickable sounds (minecarts, elytra, ...) record UPDATE events when
+  volume, pitch or position change; STOP and STOP_ALL are recorded too. Sounds started in a client tick are
+  keyed to the tick boundary.
+  - 1.21.11: `SoundEngineEraMixin` (`SoundEngine.play` after `calculatePitch`, `tickInGameSound`, `stop`, `stopAll`).
+  - 1.12.2: `SoundManagerLegacyMixin` (`SoundManager.playSound` after `getClampedPitch`, `updateAllSounds`,
+    `stopSound`, `stopAllSounds`). The injection points exist in both the Forge-patched and the vanilla
+    (LegacyFabric) method bodies; no `@Redirect`, so no clash with TASmod.
+- **Live playback.** During replay the replayed world's own sounds are dropped, and the recorded ones play
+  through the real sound engine as replay sound instances that carry the recorded variant (`ReplaySound`,
+  `LegacyReplaySound`). They run at their recorded tick and frame, subtitles still work, recorded updates
+  move them, and pausing the replay pauses them. The viewer's category volumes apply.
+- **Offline mix (audio half of M5).** `core/audio/SoundSchedule` turns sound events into scheduled sounds on
+  a `PlaybackClock`, plus a listener track from the recorded camera; `RecordingMix` renders a recording to a
+  48 kHz WAV. OGGs come from the game's resource manager and are decoded with the game's own JOrbis
+  (1.21.11: `JOrbisAudioStream`; 1.12.2: the `com.jcraft.jorbis` library paulscode ships, decode loop in
+  `LegacySoundExport`). Nothing is vendored. Distance model per node: linear, clamped, reference 0, rolloff 1,
+  max = recorded attenuation distance (1.21.11 `Channel.linearAttenuation`; paulscode's linear gain on 1.12.2).
+  Dev trigger: `-Dtasplayback.exportWav=true` writes `<recording>.wav` after a replay (`=wall` also writes
+  `<recording>.wall.wav` on the recorded wall clock, for A/B checks). The export runs off the game thread.
+- **Tests run headless on a desktop without Xvfb.** `scripts/devtest.sh` falls back to a virtual KWin
+  session (`kwin_wayland --virtual` + Xwayland), which renders off-screen on the real GPU. Game audio goes
+  to OpenAL Soft's wave backend (`<log>.wav`), so no speakers are used and the file is what the game played.
+  `scripts/compare-audio.py` compares two WAVs by loudness envelope.
+
+### How I verified it
+`./gradlew :core:test :core:testJava8`: 67 tests, all passing on Java 21 and Java 8 (13 new in
+`SoundScheduleTest`: tick-exact placement, clamping, stop/update/stop-all, delayed loops, missing files,
+category gain, listener track, mixing at the scheduled sample).
+
+Scripted record → replay (`scripts/record-replay-verify.sh`, this machine, RTX 3050):
+
+| Node | Display | Image diff avg / max | Sounds recorded / replayed | Offline mix vs. live game output: envelope correlation, median local lag, RMS live / mix |
+|---|---|---|---|---|
+| 1.21.11 | real display | 0.58 / 92.5 (frame 1, world join) | 21 / 21 | 0.975, 0 ms, 0.0156 / 0.0158 |
+| 1.21.11 | KWin headless | 0.97 / 84.5 (world join) | 21 / 21 | 0.938, 0 ms, 0.0211 / 0.0213 |
+| 1.12.2-forge | KWin headless | 0.05 / 0.89 | 32 / 32 | 0.807, -10 ms, 0.0236 / 0.0294 |
+| 1.12.2-legacyfabric | KWin headless | 0.02 / 1.12 | 32 / 32 | 0.759, 0 ms, 0.0221 / 0.0236 |
+
+Determinism (`scripts/determinism.sh`, off = off = on): identical on all three nodes; RNG tripwire on
+1.21.11: 0 violations.
+
+The A/B comparison uses the mix on the recorded wall clock (`.wall.wav`). The game-time mix (the export
+timeline) differs from the live output by design: the live 1.12.2 client ran about 0.5% slower than
+20 TPS in wall time (lag drifts 0 → 130 ms over 27 s), and paused spans are collapsed.
+
+### Remaining differences and open risks
+- **The 1.12.2 mix matches less well than 1.21.11** (correlation 0.76–0.81 vs 0.94–0.98; Forge mix 25%
+  louder). Likely causes, not yet checked: paulscode's listener is the player entity, not the camera
+  (third-person shots), UI sounds sit at the world origin and are panned, and 1.12.2 clamps
+  `volume × category` together. Timing matches (median lag ≤ 10 ms).
+- **What is recorded depends on the audio device.** If the engine has no device (OpenAL failed to open),
+  the game plays nothing and nothing is recorded. On 1.12.2 a master volume of 0 also skips recording.
+- **The "replayed world made the same sound" match is low (12–24%)** by nature: footsteps and block-hit
+  sounds come from local-player simulation, which replay restores instead of simulating. The recorded
+  sounds are what is heard, so this does not affect playback.
+- **Music in replay** is the recorded music; the replayed client's music manager keeps trying to start
+  its own track (dropped). Sounds of paused spans: paused in the recording and collapsed in the export.
+- **Speed ≠ 1:** live playback keeps pitch; sounds start at the right game time but play at normal speed.
+- **Found and fixed while testing:**
+  - On a desktop the 1.21.11 dev window could start unfocused and open the pause menu; DevTest and replay
+    now turn off pause-on-lost-focus (1.12.2 already did).
+  - The 1.12.2 DevTest could hang forever on world exit: `sendQuittingDisconnectingPacket()` made the
+    integrated server stop itself, and `loadWorld(null)` then waited on a task of the stopped server. It
+    now calls only `loadWorld(null)`.
+- **Still needs a human:** an A/B listening check (the envelope numbers above are the objective part), plus
+  the open checks from §3.4 of HANDOFF.md.
 
 ## Milestone 3 report: GUI screens (Tier 1) on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
 
@@ -290,3 +362,4 @@ runtime of the 1.12.2–1.16.5 nodes). `buildAll` now depends on both test runs.
 - 2026-11-27: Milestone 1. `core` complete, 54 tests green on Java 21 and Java 8. Details above.
 - 2026-11-27: Milestone 2. Record + replay on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric; verified frame by frame and with on/off determinism runs. Details above.
 - 2026-11-27: Milestone 3. GUI screens record and replay on 1.21.11 (M3a) and both 1.12.2 nodes (M3b); verified frame by frame, determinism unchanged. Details above.
+- 2026-11-27: Milestone 4. Sound recorded and played back on 1.21.11 and both 1.12.2 nodes, offline WAV mix; verified record/replay, determinism and live-vs-mix audio. Details above.

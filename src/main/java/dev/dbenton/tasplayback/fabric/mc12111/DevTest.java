@@ -79,6 +79,8 @@ final class DevTest {
         phase = 1;
         // tutorial hints react to live input and animate on wall-clock time; keep them out of the comparison
         mc.options.tutorialStep = net.minecraft.client.tutorial.TutorialSteps.NONE;
+        // on a desktop the dev window may start unfocused; the pause menu must not open by itself
+        mc.options.pauseOnLostFocus = false;
         try {
             Path dir = mc.getLevelSource().getBaseDir().resolve(WORLD);
             if (Files.exists(dir)) deleteTree(dir);
