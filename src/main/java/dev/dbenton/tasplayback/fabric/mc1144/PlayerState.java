@@ -1,0 +1,162 @@
+package dev.dbenton.tasplayback.fabric.mc1144;
+
+import dev.dbenton.tasplayback.fabric.mc1144.mixin.EntityAccessor;
+import dev.dbenton.tasplayback.fabric.mc1144.mixin.ItemInHandRendererAccessor;
+import dev.dbenton.tasplayback.fabric.mc1144.mixin.LivingEntityAccessor;
+import dev.dbenton.tasplayback.fabric.mc1144.mixin.LocalPlayerAccessor;
+import io.netty.buffer.Unpooled;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * The local player's render-relevant state after a client tick (HUD stream, PLAYER_TICK, mc12111 payload v1).
+ *
+ * <p>Capture only reads fields. On playback the state is written back after every replay tick, so the
+ * vanilla renderer interpolates between exactly the recorded old/new values with the recorded partial
+ * tick: view bob, hurt tilt, hand sway, swing, equip animation, third-person body and limbs come out
+ * the same as in the recording.
+ */
+final class PlayerState {
+    private static final int VERSION = 1;
+
+    private PlayerState() {}
+
+    /** Last hand-renderer stacks written, so unchanged stacks cost one byte. Recorder-thread confined (main thread). */
+    static final class StackMemo {
+        ItemStack main = ItemStack.EMPTY, off = ItemStack.EMPTY;
+        net.minecraft.core.BlockPos destroyPos;
+    }
+
+    static byte[] capture(Minecraft mc, LocalPlayer p, Object registries, StackMemo memo) {
+        FriendlyByteBuf b = new FriendlyByteBuf(Unpooled.buffer(256));
+        try {
+            b.writeVarInt(VERSION);
+            b.writeDouble(p.x); b.writeDouble(p.y); b.writeDouble(p.z);
+            b.writeDouble(p.xo); b.writeDouble(p.yo); b.writeDouble(p.zo);
+            b.writeDouble(p.xOld); b.writeDouble(p.yOld); b.writeDouble(p.zOld);
+            b.writeFloat(p.yRot); b.writeFloat(p.xRot); b.writeFloat(p.yRotO); b.writeFloat(p.xRotO);
+            b.writeFloat(p.yBodyRot); b.writeFloat(p.yBodyRotO); b.writeFloat(p.yHeadRot); b.writeFloat(p.yHeadRotO);
+            b.writeFloat(p.xBob); b.writeFloat(p.yBob); b.writeFloat(p.xBobO); b.writeFloat(p.yBobO);
+            b.writeFloat(p.walkDist); b.writeFloat(p.walkDistO); b.writeFloat(p.bob); b.writeFloat(p.oBob);
+            b.writeDouble(p.xCloak); b.writeDouble(p.yCloak); b.writeDouble(p.zCloak); // cape motion
+            b.writeDouble(p.xCloakO); b.writeDouble(p.yCloakO); b.writeDouble(p.zCloakO);
+            b.writeFloat(p.animationSpeedOld); b.writeFloat(p.animationSpeed); b.writeFloat(p.animationPosition);
+            b.writeFloat(p.attackAnim); b.writeFloat(p.oAttackAnim);
+            b.writeBoolean(p.swinging); b.writeVarInt(p.swingTime);
+            b.writeByte(p.swingingArm == null ? -1 : p.swingingArm.ordinal());
+            b.writeVarInt(p.hurtTime); b.writeVarInt(p.hurtDuration); b.writeVarInt(p.deathTime);
+            b.writeByte(p.getEntityData().get(EntityAccessor.tasp$sharedFlagsId()));
+            b.writeByte(p.getEntityData().get(LivingEntityAccessor.tasp$livingFlagsId()));
+            b.writeVarInt(p.getPose().ordinal());
+            b.writeBoolean(p.onGround);
+            b.writeVarInt(p.getAirSupply());
+            LocalPlayerAccessor lp = (LocalPlayerAccessor) p;
+            b.writeBoolean(lp.tasp$startedUsingItem());
+            b.writeByte(p.isUsingItem() ? p.getUsedItemHand().ordinal() : -1);
+            b.writeVarInt(((LivingEntityAccessor) p).tasp$useItemRemaining());
+            b.writeFloat(p.portalTime); b.writeFloat(p.oPortalTime);
+            LivingEntityAccessor le = (LivingEntityAccessor) p;
+            b.writeFloat(le.tasp$swim()); b.writeFloat(le.tasp$swimO());
+            b.writeVarInt(le.tasp$attackStrengthTicker()); // attack-cooldown indicator
+            b.writeVarInt(p.inventory.selected);
+            ItemInHandRendererAccessor ih = (ItemInHandRendererAccessor) mc.gameRenderer.itemInHandRenderer;
+            b.writeFloat(ih.tasp$main()); b.writeFloat(ih.tasp$mainO()); b.writeFloat(ih.tasp$off()); b.writeFloat(ih.tasp$offO());
+            writeStack(b, ih.tasp$mainItem(), memo.main);
+            memo.main = ih.tasp$mainItem().copy();
+            writeStack(b, ih.tasp$offItem(), memo.off);
+            memo.off = ih.tasp$offItem().copy();
+            // own block-breaking progress (cracks); vanilla never sends a player their own progress
+            // 1.16.5 shows crack stage (int) (progress * 10) - 1, as MultiPlayerGameMode.continueDestroyBlock does
+            int stage = mc.gameMode != null && mc.gameMode.isDestroying()
+                    ? (int) (((dev.dbenton.tasplayback.fabric.mc1144.mixin.MultiPlayerGameModeAccessor) mc.gameMode).tasp$destroyProgress() * 10f) - 1 : -1;
+            b.writeVarInt(stage + 1);
+            if (stage >= 0) b.writeBlockPos(((dev.dbenton.tasplayback.fabric.mc1144.mixin.MultiPlayerGameModeAccessor) mc.gameMode).tasp$destroyPos());
+            byte[] out = new byte[b.readableBytes()];
+            b.readBytes(out);
+            return out;
+        } finally {
+            b.release();
+        }
+    }
+
+    private static void writeStack(FriendlyByteBuf b, ItemStack s, ItemStack last) {
+        if (ItemStack.matches(s, last)) {
+            b.writeBoolean(false);
+        } else {
+            b.writeBoolean(true);
+            b.writeItem(s);
+        }
+    }
+
+    private static ItemStack readStack(FriendlyByteBuf b, ItemStack last) {
+        return b.readBoolean() ? b.readItem() : last.copy();
+    }
+
+    /** Writes a recorded state back onto the replay player. */
+    static void apply(Minecraft mc, LocalPlayer p, Object registries, byte[] data, StackMemo memo) {
+        FriendlyByteBuf b = new FriendlyByteBuf(Unpooled.wrappedBuffer(data));
+        try {
+            int v = b.readVarInt();
+            if (v != VERSION) throw new IllegalStateException("unsupported player state version " + v);
+            p.setPos(b.readDouble(), b.readDouble(), b.readDouble()); // also moves the bounding box (frustum culling)
+            p.xo = b.readDouble(); p.yo = b.readDouble(); p.zo = b.readDouble();
+            p.xOld = b.readDouble(); p.yOld = b.readDouble(); p.zOld = b.readDouble();
+            p.yRot = b.readFloat(); p.xRot = b.readFloat(); p.yRotO = b.readFloat(); p.xRotO = b.readFloat();
+            p.yBodyRot = b.readFloat(); p.yBodyRotO = b.readFloat(); p.yHeadRot = b.readFloat(); p.yHeadRotO = b.readFloat();
+            p.xBob = b.readFloat(); p.yBob = b.readFloat(); p.xBobO = b.readFloat(); p.yBobO = b.readFloat();
+            p.walkDist = b.readFloat(); p.walkDistO = b.readFloat(); p.bob = b.readFloat(); p.oBob = b.readFloat();
+            p.xCloak = b.readDouble(); p.yCloak = b.readDouble(); p.zCloak = b.readDouble();
+            p.xCloakO = b.readDouble(); p.yCloakO = b.readDouble(); p.zCloakO = b.readDouble();
+            p.animationSpeedOld = b.readFloat(); p.animationSpeed = b.readFloat(); p.animationPosition = b.readFloat();
+            p.attackAnim = b.readFloat(); p.oAttackAnim = b.readFloat();
+            p.swinging = b.readBoolean(); p.swingTime = b.readVarInt();
+            int arm = b.readByte();
+            p.swingingArm = arm < 0 ? null : InteractionHand.values()[arm];
+            p.hurtTime = b.readVarInt(); p.hurtDuration = b.readVarInt(); p.deathTime = b.readVarInt();
+            p.getEntityData().set(EntityAccessor.tasp$sharedFlagsId(), b.readByte());
+            p.getEntityData().set(LivingEntityAccessor.tasp$livingFlagsId(), b.readByte());
+            ((dev.dbenton.tasplayback.fabric.mc1144.mixin.EntityAccessor) p).tasp$setPose(Pose.values()[b.readVarInt()]);
+            p.onGround = b.readBoolean();
+            p.setAirSupply(b.readVarInt());
+            LocalPlayerAccessor lp = (LocalPlayerAccessor) p;
+            lp.tasp$setStartedUsingItem(b.readBoolean());
+            int usingHand = b.readByte();
+            int remaining = b.readVarInt();
+            LivingEntityAccessor le = (LivingEntityAccessor) p;
+            if (usingHand >= 0) {
+                InteractionHand hand = InteractionHand.values()[usingHand];
+                lp.tasp$setUsingItemHand(hand);
+                le.tasp$setUseItem(p.getItemInHand(hand));
+            } else {
+                le.tasp$setUseItem(ItemStack.EMPTY);
+            }
+            le.tasp$setUseItemRemaining(remaining);
+            p.portalTime = b.readFloat(); p.oPortalTime = b.readFloat();
+            le.tasp$setSwim(b.readFloat()); le.tasp$setSwimO(b.readFloat());
+            le.tasp$setAttackStrengthTicker(b.readVarInt());
+            p.inventory.selected = b.readVarInt();
+            ItemInHandRendererAccessor ih = (ItemInHandRendererAccessor) mc.gameRenderer.itemInHandRenderer;
+            ih.tasp$setMain(b.readFloat()); ih.tasp$setMainO(b.readFloat()); ih.tasp$setOff(b.readFloat()); ih.tasp$setOffO(b.readFloat());
+            memo.main = readStack(b, memo.main);
+            ih.tasp$setMainItem(memo.main.copy());
+            memo.off = readStack(b, memo.off);
+            ih.tasp$setOffItem(memo.off.copy());
+            int stage = b.readVarInt() - 1;
+            if (stage >= 0) {
+                net.minecraft.core.BlockPos pos = b.readBlockPos();
+                if (memo.destroyPos != null && !memo.destroyPos.equals(pos)) mc.level.destroyBlockProgress(p.getId(), memo.destroyPos, -1);
+                mc.level.destroyBlockProgress(p.getId(), pos, stage);
+                memo.destroyPos = pos;
+            } else if (memo.destroyPos != null) {
+                mc.level.destroyBlockProgress(p.getId(), memo.destroyPos, -1);
+                memo.destroyPos = null;
+            }
+        } finally {
+            b.release();
+        }
+    }
+}

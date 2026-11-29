@@ -109,6 +109,8 @@ final class DevTest {
     private static void script(Minecraft mc, LocalPlayer p, int tick) {
         net.minecraft.client.Options o = mc.options;
         if (tick == 2) p.chat("/tp @s 0.5 4 0.5 0 0"); // vanilla randomizes the spawn point; 1.16 superflat ground is y = 4
+        // whether the broken block's drop is picked up depends on integrated-server thread timing: no drops
+        if (tick == 4) p.chat("/gamerule doTileDrops false");
         if (tick == 5) p.chat("/give @s minecraft:stone 32");
         if (tick == 6) p.chat("/give @s minecraft:oak_planks 16");
         if (tick == 7) p.chat("/time set 6000");

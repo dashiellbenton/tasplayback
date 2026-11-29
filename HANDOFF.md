@@ -18,7 +18,7 @@ keep it that way.
 
 ## 0. For the agent picking this up
 
-- **Branch:** M0–M3 are merged into `main`; M4 and M5 are on `m4-sound`.
+- **Branch:** M0–M3 are merged into `main`; M4–M6 are on `m4-sound`.
 - **Way of working:**
   - Work milestone by milestone.
   - At the end of each milestone, update `PROGRESS.md` with a report (what works, how it was verified
@@ -32,8 +32,8 @@ keep it that way.
   - TASmod support matters most, and TASmod mainly targets LegacyFabric 1.12.2, so that node is a
     first-class target alongside Forge 1.12.2.
   - The owner said GUI screens were the top priority. That was M3, now done.
-- **Where M5 left off:** M4 (sound) and M5 (video export) are complete on all three nodes, on branch
-  `m4-sound`. The next milestone is M6 (port to the other Fabric nodes). The open manual checks are in §3.4,
+- **Where M6 left off:** M4 (sound), M5 (video export) and M6 (all seven nodes) are complete, on branch
+  `m4-sound`. The next milestone is M7 (TASmod savestates and tickrate). The open manual checks are in §3.4,
   plus an A/B listening check of the sound and a look at an exported video.
 - **The previous environment needed a Maven mirror** (Maven Central rate-limited it). A normal machine
   needs nothing like that. Plain `./gradlew` works.
@@ -50,8 +50,8 @@ keep it that way.
 | M3 GUI screens (Tier 1) on the same three nodes | ✅ |
 | M4 Sound (record, live playback, offline WAV mix) | ✅ |
 | M5 Video exporter (MP4 + sound mix) | ✅ |
-| M6 Port to the other Fabric nodes (1.14.4, 1.16.5, 1.20.1, 26.3) | next |
-| M7 Savestate / tickrate integrations (TASmod etc.) | |
+| M6 Port to the other Fabric nodes (1.14.4, 1.16.5, 1.20.1, 26.3) | ✅ |
+| M7 Savestate / tickrate integrations (TASmod etc.) | next |
 | M8 Tier-2 screens, polish, CI, docs | |
 
 Measured results (from `PROGRESS.md`): replay vs. recording, mean absolute pixel difference (0–255):
@@ -104,8 +104,8 @@ This builds the jars of all 7 nodes into `dist/` and runs the `core` tests on Ja
 ./gradlew :legacy:1.12.2-legacyfabric:runClient
 ```
 
-The other nodes are `:1.14.4`, `:1.16.5`, `:1.20.1` and `:26.3`. Those boot, but recording and
-replay are not wired there yet (M6).
+The other nodes are `:1.14.4`, `:1.16.5`, `:1.20.1` and `:26.3`; all have recording, replay and export
+(M6).
 
 Run directories (game data, worlds and recordings):
 
@@ -117,7 +117,7 @@ Run directories (game data, worlds and recordings):
 
 Recordings go to `<run dir>/tasplayback/recordings/*.tasp`.
 
-### Using it in-game (1.21.11 and 1.12.2)
+### Using it in-game (every node)
 
 - **F8** (in-world, no screen open): arm recording. Recording starts on the next world join; rejoin to
   start now. Press F8 again to stop.
@@ -257,7 +257,8 @@ core/                     Pure Java 8 library, no Minecraft. Format, codecs, tim
                           WorldEvents, SegmentFeed, TickTrack, KeyedTrack). Unit-tested.
 platform-api/             Small interfaces shared by loaders.
 src/main/java/.../fabric/            Fabric entry point, shared across Fabric nodes.
-src/main/java/.../fabric/mc12111/    1.21.11 implementation ("era" package, own mixin config).
+src/main/java/.../fabric/mc<version>/ One "era" package per node (mc1144, mc1165, mc1201, mc12111, mc263),
+                                     each with its own mixin config.
 legacy/src/main/java/.../legacy/     1.12.2 implementation shared by Forge and LegacyFabric.
 legacy/build.forge.gradle.kts        RetroFuturaGradle + MixinBooter build for Forge 1.12.2.
 legacy/build.legacyfabric.gradle.kts legacy-looming build for LegacyFabric 1.12.2.
@@ -275,8 +276,9 @@ docs/                     Format spec and evidence images per milestone.
   leaks Loom onto the legacy branch's classpath and breaks it.
 - **Era packages.** Version-specific Fabric code lives in `fabric/mcXXXXX/` packages with their own
   mixin config. Nodes that don't use an era exclude it in `build.gradle.kts` (`allEras`/`era`), and
-  `fabric.mod.json`'s `${mixins}` lists only the configs for the node being built. M6 adds an era per
-  ported version.
+  `fabric.mod.json`'s `${mixins}` lists only the configs for the node being built.
+- **Two world-stream designs.** 1.20.5+ (1.21.11, 26.3) tee the encoded bytes of the in-memory channel; older
+  nodes (1.12.2, 1.14.4, 1.16.5, 1.20.1) encode each packet when the main thread handles it.
 - **Mapping differences on 1.12.2.** LegacyFabric uses MCP names on its own intermediary; Forge uses
   `stable_39`. They are almost identical, but not quite:
   - `Minecraft.networkManager` vs `myNetworkManager`
@@ -350,8 +352,6 @@ These are carried over from the milestone reports in `PROGRESS.md`.
 
 ## 7. Next steps
 
-1. **M6** Port to 1.14.4, 1.16.5, 1.20.1 and 26.3. Copy the `mc12111` era and adapt the mixins per
-   version.
-2. **M7** TASmod savestates and tickrate (segments and frozen spans), plus other integrations.
-3. **M8** Tier-2 screens, settings UI, CI (GitHub Actions running `buildAll` and the headless scripts),
+1. **M7** TASmod savestates and tickrate (segments and frozen spans), plus other integrations.
+2. **M8** Tier-2 screens, settings UI, CI (GitHub Actions running `buildAll` and the headless scripts),
    and user docs.

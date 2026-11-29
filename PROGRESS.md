@@ -8,8 +8,8 @@
 | 2 Vertical slice (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
 | 3 GUI Tier 1 (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
 | 4 Sound (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
-| **5 Exporter (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric)** | **Done** |
-| 6 Port all Fabric nodes | not started |
+| 5 Exporter (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
+| **6 Port to 1.14.4, 1.16.5, 1.20.1, 26.3** | **Done** |
 | 7 Savestate/tickrate integrations | not started |
 | 8 Tier 2, polish, CI, docs | not started |
 
@@ -18,17 +18,79 @@
 "Boots" = the dev client started headless (Xvfb + Mesa llvmpipe), logged TASPlayback's init line, logged the
 smoke mixin line (proving mixin + remapping work), and reached the title screen with no crash report.
 
-| Node | Loader / toolchain | Java | Jar builds | Mixin target namespace in jar | Boots | Record + replay (M2) | GUI screens (M3) | Notes |
-|---|---|---|---|---|---|---|---|---|
-| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | |
-| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | |
-| 1.14.4 | Fabric, Loom 1.19.4 (remap), Mojang mappings | 8 | ✅ | `class_310` (Fabric intermediary) | ✅ | not yet (M6) | not yet (M6) | |
-| 1.16.5 | same | 8 | ✅ | intermediary | ✅ | not yet (M6) | not yet (M6) | |
-| 1.20.1 | same | 17 | ✅ | intermediary | ✅ | not yet (M6) | not yet (M6) | |
-| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | |
-| 26.3 | Fabric, Loom 1.19.4 (no remap), unobfuscated | 25 | ✅ | `net/minecraft/client/Minecraft` | ✅ | not yet (M6) | not yet (M6) | headless needs `SDL_VIDEO_FORCE_EGL=1` (see below) |
+| Node | Loader / toolchain | Java | Jar builds | Mixin target namespace in jar | Boots | Record + replay (M2) | GUI screens (M3) | Sound (M4) | Export (M5) | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.14.4 | Fabric, Loom 1.19.4 (remap), Mojang mappings | 8 | ✅ | `class_310` (Fabric intermediary) | ✅ | ✅ avg diff 0.07 (M6) | ✅ (M6) | ✅ | ✅ | RNG tripwire not measurable |
+| 1.16.5 | same | 8 | ✅ | intermediary | ✅ | ✅ avg diff 0.10 (M6) | ✅ (M6) | ✅ | ✅ | RNG tripwire not measurable |
+| 1.20.1 | same | 17 | ✅ | intermediary | ✅ | ✅ avg diff 0.17 (M6) | ✅ (M6) | ✅ | ✅ | |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 26.3 | Fabric, Loom 1.19.4 (no remap), unobfuscated | 25 | ✅ | `net/minecraft/client/Minecraft` | ✅ | ✅ avg diff 0.88 (M6) | ✅ (M6) | ✅ | ✅ | headless needs `SDL_VIDEO_FORCE_EGL=1` (see below); under KWin it uses Vulkan |
 
 Evidence: `docs/m0/smoke-contact-sheet.jpg` (title screens of all seven, in table order).
+
+## Milestone 6 report: port to 1.14.4, 1.16.5, 1.20.1 and 26.3
+
+### What works
+Recording, replay (world, camera, HUD, hand, cursor, GUI screens), sound and video export now run on all
+seven nodes. Each new node is its own era package with its own mixin config (`fabric/mc1144`, `mc1165`,
+`mc1201`, `mc263`), copied from the nearest working era and adapted against that version's decompiled
+sources. Per era, the main differences:
+
+- **26.3** (from `mc12111`): the frame is split into update, extract and render. Screens, overlay state and
+  F1 moved to `Gui`/`Hud`; GUI drawing is `GuiGraphicsExtractor`, and the overlay is injected into
+  `Gui.extractRenderState`. Camera pose and both FOVs are set inside `Camera.update` (before culling). Arm
+  swing is `LivingEntity.SwingState`; the first-person hand state is on the player; SDL3 input
+  (`onMove` relative motion, `CharacterEvent` without modifiers); GPU classes in `com.mojang.renderpearl`.
+- **1.20.1** (from `mc12111`): the singleplayer channel passes packet objects, so the world stream records
+  each play packet **encoded when the main thread handles it** (as on 1.12.2) by wrapping the task
+  `PacketUtils` schedules; bundles are recorded as their parts. Replay decodes and handles them on a play
+  listener over an `EmbeddedChannel`. NBT item stacks, the old `Timer`, raw GLFW callbacks, `PoseStack`
+  GUI, synchronous screenshots, `OggAudioStream`, `glReadPixels` export read-back.
+- **1.16.5** (from `mc1201`, Java 8): nullable packet ids and `createPacket` + `read`; client block changes
+  are recorded inside the player's own break/place actions (no prediction handler before 1.19, the
+  1.12.2 approach); entity/inventory fields instead of getters; walk animation fields on `LivingEntity`;
+  F3 lines via `get{Game,System}Information`; `TextComponent`, `Button` constructors.
+- **1.14.4** (from `mc1165`): fixed-function GUI (`GlStateManager`, no `PoseStack`); `mc.window`; entity
+  `x/y/z` fields; `thirdPersonView` instead of `CameraType`; `MultiPlayerLevel`; 3-argument `setBlock`;
+  `Timer.advanceTime` returns nothing (the replay sets `timer.ticks`); level type `FLAT`; float sound
+  positions.
+
+Shared fixes found while porting:
+- **Local connection race (all modern eras).** `Connection.channel` is set in `channelActive` on the netty
+  thread and could still be null when `connectToLocalServer` returned; on 26.3 this aborted the world load
+  once. The recorder now takes the channel from the completed connect future.
+- The scripted session on 1.14.4 and 1.16.5 disables block drops: whether the broken block's drop is
+  picked up depends on integrated-server thread timing, which made even two runs without recording differ
+  (seen once in each direction across runs).
+
+### How I verified it
+All runs headless (virtual KWin session, real GPU), this machine. `buildAll` builds all 7 jars; core tests
+70/70 on Java 21 and Java 8.
+
+| Node | Image diff avg / max (frames compared) | Sounds recorded / replayed | Mix vs. live output (correlation) | Determinism off = off = on | RNG tripwire | Export frames (expected) | Sync clicks inside their frame |
+|---|---|---|---|---|---|---|---|
+| 26.3 | 0.88 / 60.5 (169; max = world join) | 31 / 31 | 0.958 | ✅ | 0 | 2010 (2010) | 30 of 31 |
+| 1.20.1 | 0.17 / 20.1 (185) | 32 / 32 | 0.921 | ✅ | 0 | 1970 (1970) | 31 of 31 |
+| 1.16.5 | 0.10 / 1.28 (191) | 34 / 34 | 0.932 | ✅ | not measurable | 1934 (1934) | 31 of 31 |
+| 1.14.4 | 0.07 / 1.63 (192) | 33 / 33 | 0.776 | ✅ | not measurable | 1934 (1934) | 33 of 33 |
+
+Exported frames checked by eye on every node: upright, GUI and cursor drawn.
+
+### Remaining differences and open risks
+- **Intermittent image-diff plateau on the modern nodes.** Some runs (1.21.11, 26.3, 1.20.1) show a steady
+  2–3.5 mean difference over the first ~7 s instead of ~0; reruns of the same node are clean. The timing
+  matches a toast (the replay logs toast in/out sounds there). Not yet explained; needs a captured bad run.
+- **26.3 computes a sound's pitch only after it got a channel**, so sounds muted by their category volume
+  are not recorded on this node (1.21.11 and older record them).
+- **1.14.4's offline mix matches its live output less well** (correlation 0.776) than the other modern
+  nodes (0.92–0.96); timing matches (median −5 ms). Same open question as the 1.12.2 mix (M4).
+- **1.14.4 and 1.16.5** use `java.util.Random`, so the RNG tripwire cannot be measured there (as on 1.12.2);
+  determinism still holds.
+- 1.16.5 was exported before the drop change in its script; the change only affects the scripted session.
+- The `fabric.mod.json` version ranges per node (e.g. 1.16.5 → `>=1.16.2 <=1.16.5`) are still unchecked
+  against the range endpoints; only the named versions were tested.
 
 ## Milestone 5 report: video exporter on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
 
@@ -63,10 +125,10 @@ a frame white when a recorded sound starts within it. So every white frame `t` m
 
 | Node | Frames (expected) | Video / audio length | Flash frames with their click inside the frame interval (±2 ms) | Offsets |
 |---|---|---|---|---|
-| 1.21.11 | 1939 (1939) | 32.317 / 32.299 s | 31 of 32 | median −3.7 ms; one outlier is a flash without a separate click (two sounds 1 frame apart) |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
 | 1.21.11, recorded at tick rate 5 | 1938 (1938) | 32.300 / 32.299 s | 30 of 31 | median −9.0 ms |
-| 1.12.2-forge | 1897 (1897) | 31.617 / 31.616 s | 31 of 33 | median −16.7 ms, outliers −19.7 ms |
-| 1.12.2-legacyfabric | 1897 (1897) | 31.617 / 31.616 s | 76 of 78 | median −14.5 ms, outliers −19.7 ms |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
 
 The tick-rate-5 recording took about 128 s of wall time for its 640 ticks (128 one-second chunks) and
 exported to 32.3 s, as game time at 20 TPS should. This is PLAN's M5 acceptance case (60 fps export of a
@@ -130,10 +192,10 @@ Scripted record → replay (`scripts/record-replay-verify.sh`, this machine, RTX
 
 | Node | Display | Image diff avg / max | Sounds recorded / replayed | Offline mix vs. live game output: envelope correlation, median local lag, RMS live / mix |
 |---|---|---|---|---|
-| 1.21.11 | real display | 0.58 / 92.5 (frame 1, world join) | 21 / 21 | 0.975, 0 ms, 0.0156 / 0.0158 |
-| 1.21.11 | KWin headless | 0.97 / 84.5 (world join) | 21 / 21 | 0.938, 0 ms, 0.0211 / 0.0213 |
-| 1.12.2-forge | KWin headless | 0.05 / 0.89 | 32 / 32 | 0.807, -10 ms, 0.0236 / 0.0294 |
-| 1.12.2-legacyfabric | KWin headless | 0.02 / 1.12 | 32 / 32 | 0.759, 0 ms, 0.0221 / 0.0236 |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
 
 Determinism (`scripts/determinism.sh`, off = off = on): identical on all three nodes; RNG tripwire on
 1.21.11: 0 violations.
@@ -207,9 +269,9 @@ compares the final state with recording off, off, and on.
 
 | Node | Frames compared | Mean abs diff (0-255) avg / max | Determinism off = off = on |
 |---|---|---|---|
-| 1.21.11 | 60 | 0.29 / 9.4 (max = frame 0, loading screen; GUI frames 0–238 px different) | ✅ |
-| 1.12.2-forge | 116 | 0.02 / 0.64 (max = world-join frames) | ✅ |
-| 1.12.2-legacyfabric | 116 | 0.02 / 0.60 (max = world-join frames) | ✅ |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
 
 The final inventory after replay is identical to the recording on every node (1 stone in slot 10, 29 in
 slot 12). Record-vs-replay contact sheets are in `docs/m3/` (recording on the left, replay on the right).
@@ -272,9 +334,9 @@ thumbnails captured every 10 frames, then replays it frame by frame in a fresh c
 
 | Node | Frames compared | Mean abs diff (0-255) avg / max | Full-size frames pixel-identical | Determinism off = off = on | RNG tripwire |
 |---|---|---|---|---|---|
-| 1.21.11 | 30 | 0.51 / 8.8 (max = frame 0, loading screen) | not measured this run; HUD region 0 px in all | ✅ bit-identical | ✅ avg diff 0.29 | ✅ 0 violations |
-| 1.12.2-forge | 63 | 0.04 / 0.54 | 13 of 16 | ✅ bit-identical | ✅ avg diff 0.02 | n/a (see risks) |
-| 1.12.2-legacyfabric | 63 | 0.03 / 0.87 | 10 of 16 (others: horizon line, ≤ 1627 px) | ✅ bit-identical | ✅ avg diff 0.02 | n/a |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
 
 Evidence: `docs/m2/1.21.11-record-vs-replay.jpg`, `docs/m2/1.12.2-record-vs-replay.jpg`.
 
@@ -426,3 +488,4 @@ runtime of the 1.12.2–1.16.5 nodes). `buildAll` now depends on both test runs.
 - 2026-11-27: Milestone 3. GUI screens record and replay on 1.21.11 (M3a) and both 1.12.2 nodes (M3b); verified frame by frame, determinism unchanged. Details above.
 - 2026-11-27: Milestone 4. Sound recorded and played back on 1.21.11 and both 1.12.2 nodes, offline WAV mix; verified record/replay, determinism and live-vs-mix audio. Details above.
 - 2026-11-29: Milestone 5. Video export (MP4 with the offline sound mix) on 1.21.11 and both 1.12.2 nodes; frame counts exact, A/V sync within one frame by click-track test, including a tick-rate-5 recording. Details above.
+- 2026-11-29: Milestone 6. Recording, replay, sound and export ported to 26.3, 1.20.1, 1.16.5 and 1.14.4 (one era each); all seven nodes verified headless. Details above.
