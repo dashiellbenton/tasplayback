@@ -14,8 +14,9 @@ version = "$modVersion+$mcVersion"
 
 // Large per-era differences live in their own packages (fabric/<era>/) with their own mixin config.
 // A node compiles only its era; nodes without one get the common bootstrap only (until ported, see PLAN M6).
-val allEras = listOf("mc1201", "mc12111", "mc263")
+val allEras = listOf("mc1165", "mc1201", "mc12111", "mc263")
 val era: String? = when (mcVersion) {
+    "1.16.5" -> "mc1165"
     "1.20.1" -> "mc1201"
     "1.21.11" -> "mc12111"
     "26.3" -> "mc263"
