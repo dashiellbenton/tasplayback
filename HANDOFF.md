@@ -18,7 +18,7 @@ keep it that way.
 
 ## 0. For the agent picking this up
 
-- **Branch:** M0–M3 are merged into `main`; M4 is on `m4-sound`.
+- **Branch:** M0–M3 are merged into `main`; M4 and M5 are on `m4-sound`.
 - **Way of working:**
   - Work milestone by milestone.
   - At the end of each milestone, update `PROGRESS.md` with a report (what works, how it was verified
@@ -32,8 +32,9 @@ keep it that way.
   - TASmod support matters most, and TASmod mainly targets LegacyFabric 1.12.2, so that node is a
     first-class target alongside Forge 1.12.2.
   - The owner said GUI screens were the top priority. That was M3, now done.
-- **Where M4 left off:** M4 (sound) is complete on all three nodes, on branch `m4-sound`. The next milestone
-  is M5 (video exporter). The open manual checks are in §3.4, plus an A/B listening check of the sound.
+- **Where M5 left off:** M4 (sound) and M5 (video export) are complete on all three nodes, on branch
+  `m4-sound`. The next milestone is M6 (port to the other Fabric nodes). The open manual checks are in §3.4,
+  plus an A/B listening check of the sound and a look at an exported video.
 - **The previous environment needed a Maven mirror** (Maven Central rate-limited it). A normal machine
   needs nothing like that. Plain `./gradlew` works.
 
@@ -48,8 +49,8 @@ keep it that way.
 | M2 Record + replay (world, camera, HUD, hand, cursor) on 1.21.11, 1.12.2-forge, 1.12.2-legacyfabric | ✅ |
 | M3 GUI screens (Tier 1) on the same three nodes | ✅ |
 | M4 Sound (record, live playback, offline WAV mix) | ✅ |
-| M5 Video exporter | next |
-| M6 Port to the other Fabric nodes (1.14.4, 1.16.5, 1.20.1, 26.3) | |
+| M5 Video exporter (MP4 + sound mix) | ✅ |
+| M6 Port to the other Fabric nodes (1.14.4, 1.16.5, 1.20.1, 26.3) | next |
 | M7 Savestate / tickrate integrations (TASmod etc.) | |
 | M8 Tier-2 screens, polish, CI, docs | |
 
@@ -132,6 +133,9 @@ Recordings go to `<run dir>/tasplayback/recordings/*.tasp`.
 
   Live input never reaches the replayed game or screens.
 
+- **Title screen → "TAS Replays" → Export**: render the recording to `<recording>.mp4` (60 fps, with sound).
+  Needs `ffmpeg` on the PATH. Esc cancels.
+
 ---
 
 ## 3. Testing
@@ -185,6 +189,17 @@ counts **RNG tripwire** violations, i.e. recorder code that drew from a game RNG
 
 **Run this after any change to recording code.** It is the project's hard requirement #1.
 
+### 3.2b Video export and A/V sync
+
+```bash
+scripts/export-verify.sh :1.21.11 run/1.21.11 build/test-logs/ex-1.21.11
+```
+
+Records the scripted session, exports it at 60 fps with a click track (every sound start becomes a click,
+and the frame it starts in is painted white), then checks frame count, streams and that each white frame has
+its click within that frame's interval. `TASP_TICKRATE=5` records at tick rate 5 (1.21.11 only); the video
+must still be about 32 s long.
+
 ### 3.3 Running a scripted session by hand (any OS)
 
 The scripts only pass system properties through `-PtaspJvm`:
@@ -209,6 +224,8 @@ The scripts only pass system properties through `-PtaspJvm`:
 | `tasplayback.stepFrames=true` | Replay frame by frame at recorded times (deterministic comparison) |
 | `tasplayback.exitAfterReplay=true` | Quit when the replay ends |
 | `tasplayback.noCursor=true` | Hide the OS cursor in screenshots |
+| `tasplayback.exportVideo=latest` / `<path>` | On the title screen, export a recording to MP4 (`tasplayback.exportFps`, default 60; `tasplayback.ffmpeg` for the binary; `tasplayback.exportSyncTest=true` for the click-track A/V test) |
+| `tasplayback.devtestTickRate=N` | 1.21.11 devtest: run the script at tick rate N |
 | `tasplayback.exportWav=true` | After a replay, write the recording's offline sound mix to `<recording>.wav` (`=wall`: also `<recording>.wall.wav` on the recorded wall clock) |
 
 Inspect any recording without Minecraft:
@@ -327,17 +344,14 @@ These are carried over from the milestone reports in `PROGRESS.md`.
 - **Screens opened by a keybind with no screen open** are not reopened unless they are the inventory,
   chat or pause menu (for example, the advancements key). This is Tier 2 (M8).
 - **Sound:** the 1.12.2 offline mix matches the live output less well than 1.21.11 (see PROGRESS.md, M4).
-- **No video export** yet (M5).
+- **Video export** uses the current window size; GUI is exact only at the recorded size (PROGRESS.md, M5).
 
 ---
 
 ## 7. Next steps
 
-1. **M5 Exporter.** Render frames off-screen at a fixed FPS using `PlaybackClock`. Pipe raw RGBA into
-   ffmpeg through `FfmpegCommand` and mux it with the WAV from `RecordingMix` (already wired per node in
-   `SoundExport` / `LegacySoundExport`).
-2. **M6** Port to 1.14.4, 1.16.5, 1.20.1 and 26.3. Copy the `mc12111` era and adapt the mixins per
+1. **M6** Port to 1.14.4, 1.16.5, 1.20.1 and 26.3. Copy the `mc12111` era and adapt the mixins per
    version.
-3. **M7** TASmod savestates and tickrate (segments and frozen spans), plus other integrations.
-4. **M8** Tier-2 screens, settings UI, CI (GitHub Actions running `buildAll` and the headless scripts),
+2. **M7** TASmod savestates and tickrate (segments and frozen spans), plus other integrations.
+3. **M8** Tier-2 screens, settings UI, CI (GitHub Actions running `buildAll` and the headless scripts),
    and user docs.

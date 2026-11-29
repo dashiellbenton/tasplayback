@@ -44,6 +44,9 @@ public final class LegacyClient {
     private boolean autoplayDone;
     private Thread exportThread;
     private boolean quitWhenExported;
+    private LegacyVideoExport video;
+
+    LegacyVideoExport video() { return video; }
     private boolean savedPauseOnLostFocus = true;
     private net.minecraft.client.tutorial.TutorialSteps savedTutorial;
     private final ThreadLocal<int[]> localAction = ThreadLocal.withInitial(() -> new int[1]);
@@ -139,6 +142,12 @@ public final class LegacyClient {
             return;
         }
         if (recording != null && replay == null) recording.onFrameRendered(mc, partial, lastWorldFov, lastHandFov);
+        if (video != null) {
+            // the exported frame includes the replay cursor (and the sync-test flash), so read it after the overlay
+            LegacyOverlay.render(mc);
+            afterExportFrame();
+            return;
+        }
         if (replay != null) afterReplayFrame();
         LegacyOverlay.render(mc);
     }
@@ -269,6 +278,13 @@ public final class LegacyClient {
         LegacyReplaySession r = replay;
         if (r.hadWorld && mc.world == null) { stopReplay(); timer.elapsedTicks = 0; return; }
         try {
+            if (video != null) {
+                if (pressed(Keyboard.KEY_ESCAPE)) { video.abort(); message("TASPlayback: " + video.status()); video = null; stopReplay(); timer.elapsedTicks = 0; return; }
+                if (!video.rendering()) { timer.elapsedTicks = 0; return; } // mixing the sound first, or finishing
+                r.setOutputTime(video.nextTime(r.clock.duration()));
+                r.advance(timer);
+                return;
+            }
             r.advance(timer);
             pollReplayKeys(r);
         } catch (IOException | RuntimeException e) {
@@ -286,6 +302,35 @@ public final class LegacyClient {
         if (pressed(Keyboard.KEY_UP)) r.speed = Math.min(16, r.speed * 2);
         if (pressed(Keyboard.KEY_DOWN)) r.speed = Math.max(1.0 / 16, r.speed / 2);
         if (pressed(Keyboard.KEY_ESCAPE)) stopReplay();
+    }
+
+    /** Starts a video export of {@code file} at {@code fps} (writes {@code <recording>.mp4} next to it). */
+    public void startExport(Path file, int fps) {
+        startReplay(file, LegacyReplaySession.Mode.EXPORT);
+        if (replay == null) return;
+        video = LegacyVideoExport.start(mc, file, fps);
+        message("TASPlayback: " + video.status());
+    }
+
+    private void afterExportFrame() {
+        LegacyVideoExport v = video;
+        if (v.rendering() && replay != null) v.capture(mc);
+        if (v.state() == LegacyVideoExport.State.FAILED) {
+            message("TASPlayback: " + v.status());
+            video = null;
+            stopReplay();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        } else if (v.readyToFinish()) {
+            video = null;
+            stopReplay();
+            exportThread = new Thread(() -> {
+                v.finish();
+                mc.addScheduledTask(() -> message("TASPlayback: " + v.status()));
+            }, "TASPlayback-ExportFinish");
+            exportThread.setDaemon(true);
+            exportThread.start();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        }
     }
 
     private void afterReplayFrame() {
@@ -338,14 +383,16 @@ public final class LegacyClient {
 
     private void maybeAutoplay() {
         if (autoplayDone) return;
-        String auto = System.getProperty("tasplayback.autoplay");
+        String video = System.getProperty("tasplayback.exportVideo");
+        String auto = video != null ? video : System.getProperty("tasplayback.autoplay");
         if (auto == null) return;
         if (LegacyDevTest.active() && !(LegacyDevTest.done() && mc.world == null && mc.currentScreen != null)) return;
         if (!LegacyDevTest.active() && !(mc.currentScreen instanceof GuiMainMenu)) return;
         autoplayDone = true;
         try {
             Path p = auto.equals("latest") ? latestRecording() : Paths.get(auto);
-            if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? LegacyReplaySession.Mode.STEP_FRAMES : LegacyReplaySession.Mode.REALTIME);
+            if (p != null && video != null) startExport(p, Integer.getInteger("tasplayback.exportFps", 60));
+            else if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? LegacyReplaySession.Mode.STEP_FRAMES : LegacyReplaySession.Mode.REALTIME);
         } catch (IOException e) {
             TASPlaybackLegacy.LOGGER.error("autoplay failed", e);
         }

@@ -43,6 +43,7 @@ public final class TaspClient {
     private final List<Double> verifyDiffs = new ArrayList<>();
     private boolean autoplayDone;
     private Thread exportThread;
+    private VideoExport video;
     private boolean quitWhenExported;
     private net.minecraft.client.tutorial.TutorialSteps savedTutorial;
     private boolean savedPauseOnLostFocus = true;
@@ -253,6 +254,13 @@ public final class TaspClient {
             return 0;
         }
         try {
+            if (video != null) {
+                if (pressed(GLFW.GLFW_KEY_ESCAPE)) { video.abort(); message("TASPlayback: " + video.status()); stopReplay(); return 0; }
+                if (!video.rendering()) return 0; // mixing the sound first, or waiting for the last read-backs
+                r.setOutputTime(video.nextTime(r.clock.duration()));
+                r.advance();
+                return 0;
+            }
             r.advance();
             pollReplayKeys(r);
         } catch (RuntimeException e) {
@@ -272,8 +280,38 @@ public final class TaspClient {
         if (pressed(GLFW.GLFW_KEY_DOWN)) r.speed = Math.max(1.0 / 16, r.speed / 2);
     }
 
+    /** Starts a video export of {@code file} at {@code fps} (writes {@code <recording>.mp4} next to it). */
+    public void startExport(Path file, int fps) {
+        startReplay(file, ReplaySession.Mode.EXPORT);
+        if (replay == null) return;
+        video = VideoExport.start(mc, file, fps);
+        message("TASPlayback: " + video.status());
+    }
+
+    private void afterExportFrame() {
+        VideoExport v = video;
+        if (v.rendering() && replay != null) v.capture(mc);
+        if (v.state() == VideoExport.State.FAILED) {
+            message("TASPlayback: " + v.status());
+            video = null;
+            stopReplay();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        } else if (v.readyToFinish()) {
+            video = null;
+            stopReplay();
+            exportThread = new Thread(() -> {
+                v.finish();
+                mc.execute(() -> message("TASPlayback: " + v.status()));
+            }, "TASPlayback-ExportFinish");
+            exportThread.setDaemon(true);
+            exportThread.start();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        }
+    }
+
     private void afterReplayFrame() {
         ReplaySession r = replay;
+        if (video != null) { afterExportFrame(); return; }
         if (r.mode == ReplaySession.Mode.STEP_FRAMES && r.current != null) {
             final HudEvents.Thumbnail expected = r.recordedThumbnails.get(r.current.key.frame);
             if (expected != null) {
@@ -318,13 +356,15 @@ public final class TaspClient {
 
     private void maybeAutoplay() {
         if (autoplayDone) return;
-        String auto = System.getProperty("tasplayback.autoplay");
+        String video = System.getProperty("tasplayback.exportVideo");
+        String auto = video != null ? video : System.getProperty("tasplayback.autoplay");
         if (auto == null || mc.getOverlay() != null) return;
         if (DevTest.active() && !(DevTest.done() && mc.level == null && mc.screen != null && mc.getConnection() == null)) return;
         autoplayDone = true;
         try {
             Path p = auto.equals("latest") ? latestRecording() : Path.of(auto);
-            if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? ReplaySession.Mode.STEP_FRAMES : ReplaySession.Mode.REALTIME);
+            if (p != null && video != null) startExport(p, Integer.getInteger("tasplayback.exportFps", 60));
+            else if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? ReplaySession.Mode.STEP_FRAMES : ReplaySession.Mode.REALTIME);
         } catch (IOException e) {
             TASPlaybackFabric.LOGGER.error("autoplay failed", e);
         }
@@ -353,6 +393,8 @@ public final class TaspClient {
             TASPlaybackFabric.LOGGER.warn("could not save debug image", e);
         }
     }
+
+    VideoExport video() { return video; }
 
     public String replayStatus() { return replay == null ? null : replay.status(); }
     public boolean recordingIndicator() { return recording != null || armed; }

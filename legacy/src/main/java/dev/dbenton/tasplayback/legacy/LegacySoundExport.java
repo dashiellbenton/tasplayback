@@ -113,7 +113,8 @@ final class LegacySoundExport {
         String name = recording.getFileName().toString().replaceFirst("\\.tasp$", "");
         Path out = recording.resolveSibling(name + (wallClock ? ".wall.wav" : ".wav"));
         long t0 = System.nanoTime();
-        SoundSchedule s = RecordingMix.renderWav(TaspArchive.open(recording), p -> load(mc, p), c -> gain(mc, c), DISTANCE, out, 2.0, wallClock);
+        SoundSchedule s = RecordingMix.renderWav(TaspArchive.open(recording), p -> load(mc, p), c -> gain(mc, c), DISTANCE, out, 2.0, wallClock,
+                !wallClock && Boolean.getBoolean("tasplayback.exportSyncTest"));
         TASPlaybackLegacy.LOGGER.info("Sound export: {} plays, {} updates, {} stops, {} missing -> {} ({} ms)", s.plays, s.updates,
                 s.stops, s.missing, out, (System.nanoTime() - t0) / 1_000_000);
         return out;

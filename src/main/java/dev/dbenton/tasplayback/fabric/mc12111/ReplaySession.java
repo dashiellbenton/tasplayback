@@ -37,7 +37,8 @@ import java.util.Map;
  * perspective, GUI visibility and mouse position then come from the (interpolated) recorded frame.
  */
 final class ReplaySession {
-    enum Mode { REALTIME, STEP_FRAMES }
+    /** EXPORT: output time is set from outside per output frame ({@link #setOutputTime}); no wall clock, no sound. */
+    enum Mode { REALTIME, STEP_FRAMES, EXPORT }
 
     private static final int MAX_TICKS_PER_FRAME = 200;
 
@@ -80,7 +81,7 @@ final class ReplaySession {
         this.mc = mc;
         this.file = file;
         this.mode = mode;
-        this.sounds = new SoundReplay(mc);
+        this.sounds = new SoundReplay(mc, mode != Mode.EXPORT);
         TaspArchive.Recording rec = TaspArchive.open(file);
         this.problems = rec.problems();
         CanonicalResolver.Resolution res = CanonicalResolver.resolve(rec.segments);
@@ -109,6 +110,7 @@ final class ReplaySession {
             for (EventRecord e : gui) if (e.key.segment == kr.segment) segGui.add(e);
             List<EventRecord> segSnd = new ArrayList<>();
             for (EventRecord e : snd) if (e.key.segment == kr.segment) segSnd.add(e);
+            for (EventRecord e : segSnd) if (e.type == dev.dbenton.tasplayback.core.sound.SoundEvent.PLAY && kr.contains(e.key)) playTimes.add(clock.timeOf(e.key));
             ranges.add(new Range(kr, new SegmentFeed(segWorld, kr::contains), new TickTrack(segHud, e -> kr.contains(e.key)),
                     new dev.dbenton.tasplayback.core.replay.KeyedTrack(segGui, e -> kr.contains(e.key)),
                     new dev.dbenton.tasplayback.core.replay.KeyedTrack(segSnd, e -> kr.contains(e.key))));
@@ -176,7 +178,7 @@ final class ReplaySession {
             if (!paused && stepIndex < frames.size()) stepIndex++;
             else if (stepIndex >= frames.size()) finished = true;
         } else {
-            if (!paused) outTime += (now - lastNanos) / 1e9 * speed;
+            if (!paused && mode == Mode.REALTIME) outTime += (now - lastNanos) / 1e9 * speed;
             if (outTime >= clock.duration()) { outTime = clock.duration(); finished = true; }
             i = Math.max(0, clock.frameAt(outTime));
             alpha = clock.alphaAt(i, outTime);
@@ -228,6 +230,19 @@ final class ReplaySession {
 
     /** True once the replay world existed; if it disappears afterwards the user disconnected. */
     boolean hadLevel;
+
+    void setOutputTime(double t) { outTime = t; }
+
+    double outputTime() { return outTime; }
+
+    /** Output times of the recorded sound starts (for the export A/V sync test). */
+    private final List<Double> playTimes = new ArrayList<>();
+
+    /** True when a recorded sound starts in the output-time interval (from, to]. */
+    boolean soundStartsIn(double from, double to) {
+        for (double t : playTimes) if (t > from && t <= to) return true;
+        return false;
+    }
 
     void togglePause() { paused = !paused; }
 

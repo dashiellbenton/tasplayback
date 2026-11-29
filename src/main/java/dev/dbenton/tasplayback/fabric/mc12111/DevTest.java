@@ -106,6 +106,8 @@ final class DevTest {
         if (tick == 5) p.connection.sendCommand("give @s minecraft:stone 32");
         if (tick == 6) p.connection.sendCommand("give @s minecraft:oak_planks 16");
         if (tick == 7) p.connection.sendCommand("time set 6000");
+        // low-tickrate run for the export test: game time then runs slower than wall time
+        if (tick == 8 && Integer.getInteger("tasplayback.devtestTickRate", 0) > 0) p.connection.sendCommand("tick rate " + Integer.getInteger("tasplayback.devtestTickRate"));
         key(o.keyUp, tick >= 20 && tick < 90);
         if (tick >= 30 && tick < 70) p.turn(6.0, 0.0);
         key(o.keyJump, tick >= 60 && tick < 64);

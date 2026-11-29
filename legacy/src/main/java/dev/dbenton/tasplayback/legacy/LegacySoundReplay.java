@@ -20,9 +20,13 @@ final class LegacySoundReplay {
     long tick;
     private boolean paused;
 
-    LegacySoundReplay(Minecraft mc) { this.mc = mc; }
+    /** False during video export: the sound track comes from the offline mix, nothing plays live. */
+    private final boolean audible;
+
+    LegacySoundReplay(Minecraft mc, boolean audible) { this.mc = mc; this.audible = audible; }
 
     void apply(EventRecord r) {
+        if (!audible) return;
         SoundEvent e = SoundEvent.from(r);
         switch (e.type) {
             case SoundEvent.PLAY: {

@@ -29,6 +29,23 @@ public final class RecordingMix {
      */
     public static SoundSchedule renderWav(TaspArchive.Recording rec, SoundSchedule.PcmSource pcm, SoundSchedule.CategoryGain gain,
                                           DistanceModel distance, Path out, double tailSeconds, boolean wallClock) throws IOException {
+        return renderWav(rec, pcm, gain, distance, out, tailSeconds, wallClock, false);
+    }
+
+    /** A 5 ms full-scale 1 kHz burst: the sound of every event on a click track. */
+    public static PcmBuffer click(int rate) {
+        float[] d = new float[rate / 200];
+        for (int i = 0; i < d.length; i++) d[i] = (float) Math.sin(2 * Math.PI * 1000 * i / rate);
+        return new PcmBuffer(rate, 1, d);
+    }
+
+    /**
+     * @param clickTrack every sound start becomes a {@link #click} at full volume without distance attenuation
+     *                   (A/V sync test: the timing is the real one, the sound is easy to detect)
+     */
+    public static SoundSchedule renderWav(TaspArchive.Recording rec, SoundSchedule.PcmSource pcm, SoundSchedule.CategoryGain gain,
+                                          DistanceModel distance, Path out, double tailSeconds, boolean wallClock,
+                                          boolean clickTrack) throws IOException {
         CanonicalResolver.Resolution res = CanonicalResolver.resolve(rec.segments);
         List<FrameRecord> frames = res.filter(rec.stream(StreamId.FRAMES).decodeAll(new FrameCodec()), f -> f.key);
         List<TimeKey> keys = new ArrayList<>(frames.size());
@@ -37,7 +54,16 @@ public final class RecordingMix {
         PlaybackClock clock = wallClock ? PlaybackClock.wallClock(keys, wall) : PlaybackClock.realTime(keys);
         List<EventRecord> events = res.filter(rec.stream(StreamId.SOUNDS).decodeAll(new EventCodec()), e -> e.key);
         int rate = OfflineMixer.DEFAULT_RATE;
-        SoundSchedule schedule = SoundSchedule.build(events, clock, rate, pcm, gain);
+        final PcmBuffer click = click(rate);
+        SoundSchedule schedule = clickTrack
+                ? SoundSchedule.build(events, clock, rate, p -> click, SoundSchedule.CategoryGain.UNITY)
+                : SoundSchedule.build(events, clock, rate, pcm, gain);
+        if (clickTrack) {
+            for (ScheduledSound s : schedule.sounds) {
+                s.attenuated = false; s.relative = true; s.x = s.y = s.z = 0; s.volume = 1f; s.pitch = 1f; s.looping = false;
+                s.updates.clear();
+            }
+        }
         OfflineMixer mixer = new OfflineMixer(rate, SoundSchedule.listener(frames, clock, rate), distance);
         schedule.addTo(mixer);
         long total = OfflineMixer.toSample(clock.duration() + tailSeconds, rate);

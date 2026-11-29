@@ -7,8 +7,8 @@
 | 1 core | Done |
 | 2 Vertical slice (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
 | 3 GUI Tier 1 (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
-| **4 Sound (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric)** | **Done** |
-| 5 Exporter | not started |
+| 4 Sound (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
+| **5 Exporter (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric)** | **Done** |
 | 6 Port all Fabric nodes | not started |
 | 7 Savestate/tickrate integrations | not started |
 | 8 Tier 2, polish, CI, docs | not started |
@@ -29,6 +29,68 @@ smoke mixin line (proving mixin + remapping work), and reached the title screen 
 | 26.3 | Fabric, Loom 1.19.4 (no remap), unobfuscated | 25 | ✅ | `net/minecraft/client/Minecraft` | ✅ | not yet (M6) | not yet (M6) | headless needs `SDL_VIDEO_FORCE_EGL=1` (see below) |
 
 Evidence: `docs/m0/smoke-contact-sheet.jpg` (title screens of all seven, in table order).
+
+## Milestone 5 report: video exporter on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
+
+### What works
+- **Export a recording to MP4** (H.264 CRF 18 + AAC, 60 fps by default) next to the recording as
+  `<recording>.mp4`. In game: the new **Export** button beside each recording in *TAS Replays*. Dev trigger:
+  `-Dtasplayback.exportVideo=latest|<path>`, `-Dtasplayback.exportFps=N`, `-Dtasplayback.ffmpeg=<path>`.
+  Esc cancels. Needs `ffmpeg` on the PATH.
+- **How:** the replay runs in a new `EXPORT` mode. Output frame `n` shows time `n / fps` of the playback
+  clock (game time at 20 TPS, frozen spans collapsed); in-between recorded frames are interpolated as in
+  real-time playback. The sound mix (`RecordingMix`, M4) is rendered first on a worker thread; then each
+  finished frame (world, GUI, replay cursor; no status line) is read back and streamed as raw RGBA into
+  ffmpeg through `core/export/FramePipe` (writer thread, bounded queue, back-pressure on the render
+  thread). ffmpeg muxes the WAV (`-shortest`). The final wait for ffmpeg runs off the render thread.
+  - 1.21.11 (`VideoExport`): asynchronous GPU read-back with `copyTextureToBuffer` + a mapped buffer (the
+    same API vanilla screenshots use, without their per-pixel conversion).
+  - 1.12.2 (`LegacyVideoExport`): synchronous `glReadPixels` after the overlay. Fine at the sizes tested;
+    double-buffered PBOs remain an option if larger exports are too slow.
+- **No live sound during export**; the replayed world's own sounds are still dropped.
+- **`core/export/ExportTimeline`** (frame count and times) and **`FramePipe`**, both unit-tested.
+
+### How I verified it
+`./gradlew :core:test :core:testJava8`: 70 tests, all passing on Java 21 and Java 8 (new: frames arrive in
+order through a real child process; an encoder that exits early is reported; timeline frame counts,
+including 29.97 fps).
+
+`scripts/export-verify.sh` records the scripted session, exports it at 60 fps with
+`-Dtasplayback.exportSyncTest=true`, and checks the file with `scripts/check-export.py`. In sync-test mode
+the mix replaces every recorded sound with a 5 ms click (no distance attenuation), and the exporter paints
+a frame white when a recorded sound starts within it. So every white frame `t` must have a click in
+`(t − 1/60 s, t]`, i.e. an offset between −16.7 ms and 0. All runs headless (KWin), 854×480:
+
+| Node | Frames (expected) | Video / audio length | Flash frames with their click inside the frame interval (±2 ms) | Offsets |
+|---|---|---|---|---|
+| 1.21.11 | 1939 (1939) | 32.317 / 32.299 s | 31 of 32 | median −3.7 ms; one outlier is a flash without a separate click (two sounds 1 frame apart) |
+| 1.21.11, recorded at tick rate 5 | 1938 (1938) | 32.300 / 32.299 s | 30 of 31 | median −9.0 ms |
+| 1.12.2-forge | 1897 (1897) | 31.617 / 31.616 s | 31 of 33 | median −16.7 ms, outliers −19.7 ms |
+| 1.12.2-legacyfabric | 1897 (1897) | 31.617 / 31.616 s | 76 of 78 | median −14.5 ms, outliers −19.7 ms |
+
+The tick-rate-5 recording took about 128 s of wall time for its 640 ticks (128 one-second chunks) and
+exported to 32.3 s, as game time at 20 TPS should. This is PLAN's M5 acceptance case (60 fps export of a
+low-tickrate recording, A/V sync checked with a click track).
+
+Exporting 32 s took about 34 s at 854×480 (libx264 `medium`) on this machine. Exported frames were checked
+by eye: upright, GUI and tooltips present, cursor drawn.
+
+### Found and fixed
+- **The 1.21.11 replay cursor rendered as the missing-texture square.** The mod runs without Fabric API,
+  so its assets never reach the resource manager and the cursor sprite did not exist (the M2/M3 image
+  tests ran with `noCursor`, which hid it). The cursor is now drawn from the PNG in the mod jar.
+- A race in both exporters: the sound mix could finish between a skipped replay advance and the end of the
+  same frame, so a frame was captured before the timeline existed (failed to start ffmpeg). Only frames the
+  replay was advanced to are captured now.
+
+### Open risks
+- **Export size is the current window's framebuffer size** (rounded down to even). The GUI is exact only
+  when it matches the recorded window size; a resolution option (render to an off-screen target) is not
+  built yet.
+- The *Export* buttons were not clicked in a test (the scripted path calls the same method).
+- Image-sequence output (supported by `FfmpegCommand`) is not exposed yet; settings UI comes in M8.
+- The 1.12.2 click offsets sit at the early edge of the frame interval, up to 3 ms outside it. Below one
+  sample block of the detector plus AAC framing, but not explained exactly.
 
 ## Milestone 4 report: sound on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
 
@@ -363,3 +425,4 @@ runtime of the 1.12.2–1.16.5 nodes). `buildAll` now depends on both test runs.
 - 2026-11-27: Milestone 2. Record + replay on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric; verified frame by frame and with on/off determinism runs. Details above.
 - 2026-11-27: Milestone 3. GUI screens record and replay on 1.21.11 (M3a) and both 1.12.2 nodes (M3b); verified frame by frame, determinism unchanged. Details above.
 - 2026-11-27: Milestone 4. Sound recorded and played back on 1.21.11 and both 1.12.2 nodes, offline WAV mix; verified record/replay, determinism and live-vs-mix audio. Details above.
+- 2026-11-29: Milestone 5. Video export (MP4 with the offline sound mix) on 1.21.11 and both 1.12.2 nodes; frame counts exact, A/V sync within one frame by click-track test, including a tick-rate-5 recording. Details above.

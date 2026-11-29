@@ -22,12 +22,15 @@ final class SoundReplay {
     final SoundReport report = new SoundReport();
     private long tick;
     private boolean paused;
+    /** False during video export: the sound track comes from the offline mix, nothing plays live. */
+    private final boolean audible;
 
-    SoundReplay(Minecraft mc) { this.mc = mc; }
+    SoundReplay(Minecraft mc, boolean audible) { this.mc = mc; this.audible = audible; }
 
     void setTick(long tick) { this.tick = tick; }
 
     void apply(EventRecord r) {
+        if (!audible) return;
         SoundEvent e = SoundEvent.from(r);
         switch (e.type) {
             case SoundEvent.PLAY: {
