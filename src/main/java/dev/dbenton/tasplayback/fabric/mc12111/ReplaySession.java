@@ -37,7 +37,8 @@ import java.util.Map;
  * perspective, GUI visibility and mouse position then come from the (interpolated) recorded frame.
  */
 final class ReplaySession {
-    enum Mode { REALTIME, STEP_FRAMES }
+    /** EXPORT: output time is set from outside per output frame ({@link #setOutputTime}); no wall clock, no sound. */
+    enum Mode { REALTIME, STEP_FRAMES, EXPORT }
 
     private static final int MAX_TICKS_PER_FRAME = 200;
 
@@ -55,8 +56,10 @@ final class ReplaySession {
         final SegmentFeed feed;
         final TickTrack hud;
         final dev.dbenton.tasplayback.core.replay.KeyedTrack gui;
-        Range(KeptRange kept, SegmentFeed feed, TickTrack hud, dev.dbenton.tasplayback.core.replay.KeyedTrack gui) {
-            this.kept = kept; this.feed = feed; this.hud = hud; this.gui = gui;
+        final dev.dbenton.tasplayback.core.replay.KeyedTrack sounds;
+        Range(KeptRange kept, SegmentFeed feed, TickTrack hud, dev.dbenton.tasplayback.core.replay.KeyedTrack gui,
+              dev.dbenton.tasplayback.core.replay.KeyedTrack sounds) {
+            this.kept = kept; this.feed = feed; this.hud = hud; this.gui = gui; this.sounds = sounds;
         }
     }
 
@@ -78,6 +81,7 @@ final class ReplaySession {
         this.mc = mc;
         this.file = file;
         this.mode = mode;
+        this.sounds = new SoundReplay(mc, mode != Mode.EXPORT);
         TaspArchive.Recording rec = TaspArchive.open(file);
         this.problems = rec.problems();
         CanonicalResolver.Resolution res = CanonicalResolver.resolve(rec.segments);
@@ -90,6 +94,7 @@ final class ReplaySession {
         List<EventRecord> world = rec.stream(StreamId.WORLD).decodeAll(new EventCodec());
         List<EventRecord> hud = rec.stream(StreamId.HUD).decodeAll(new EventCodec());
         List<EventRecord> gui = rec.stream(StreamId.GUI).decodeAll(new EventCodec());
+        List<EventRecord> snd = rec.stream(StreamId.SOUNDS).decodeAll(new EventCodec());
         for (EventRecord e : hud) {
             if (e.type == HudEvents.THUMBNAIL) {
                 HudEvents.Thumbnail t = HudEvents.Thumbnail.from(e);
@@ -103,8 +108,12 @@ final class ReplaySession {
             for (EventRecord e : hud) if (e.key.segment == kr.segment && e.type != HudEvents.THUMBNAIL) segHud.add(e);
             List<EventRecord> segGui = new ArrayList<>();
             for (EventRecord e : gui) if (e.key.segment == kr.segment) segGui.add(e);
+            List<EventRecord> segSnd = new ArrayList<>();
+            for (EventRecord e : snd) if (e.key.segment == kr.segment) segSnd.add(e);
+            for (EventRecord e : segSnd) if (e.type == dev.dbenton.tasplayback.core.sound.SoundEvent.PLAY && kr.contains(e.key)) playTimes.add(clock.timeOf(e.key));
             ranges.add(new Range(kr, new SegmentFeed(segWorld, kr::contains), new TickTrack(segHud, e -> kr.contains(e.key)),
-                    new dev.dbenton.tasplayback.core.replay.KeyedTrack(segGui, e -> kr.contains(e.key))));
+                    new dev.dbenton.tasplayback.core.replay.KeyedTrack(segGui, e -> kr.contains(e.key)),
+                    new dev.dbenton.tasplayback.core.replay.KeyedTrack(segSnd, e -> kr.contains(e.key))));
         }
     }
 
@@ -115,6 +124,7 @@ final class ReplaySession {
 
     private void openRange(int idx) {
         if (conn != null) conn.close();
+        sounds.stopAll();
         rangeIdx = idx;
         tickCount = 0;
         memo.main = net.minecraft.world.item.ItemStack.EMPTY;
@@ -131,6 +141,7 @@ final class ReplaySession {
 
     private final GuiReplay guiReplay = new GuiReplay();
     private final MenuState menuState = new MenuState();
+    final SoundReplay sounds;
 
     private void feedDue(long frame) {
         Range r = ranges.get(rangeIdx);
@@ -138,6 +149,7 @@ final class ReplaySession {
         for (EventRecord e : r.gui.due(tickCount, frame)) guiReplay.apply(mc, e, menuState);
         for (byte[] f : r.feed.framesDue(tickCount, frame)) conn.feed(f);
         conn.drainOutbound();
+        for (EventRecord e : r.sounds.due(tickCount, frame)) sounds.apply(e);
     }
 
     private void applyHud() {
@@ -166,7 +178,7 @@ final class ReplaySession {
             if (!paused && stepIndex < frames.size()) stepIndex++;
             else if (stepIndex >= frames.size()) finished = true;
         } else {
-            if (!paused) outTime += (now - lastNanos) / 1e9 * speed;
+            if (!paused && mode == Mode.REALTIME) outTime += (now - lastNanos) / 1e9 * speed;
             if (outTime >= clock.duration()) { outTime = clock.duration(); finished = true; }
             i = Math.max(0, clock.frameAt(outTime));
             alpha = clock.alphaAt(i, outTime);
@@ -184,6 +196,7 @@ final class ReplaySession {
         feedDue(a.key.frame);
         int guard = 0;
         while (tickCount < targetTick && guard++ < MAX_TICKS_PER_FRAME) {
+            sounds.setTick(tickCount + 1);
             mc.tick();
             tickCount++;
             conn.drainOutbound();
@@ -193,6 +206,8 @@ final class ReplaySession {
         TimerAccessor t = (TimerAccessor) (Object) ((MinecraftAccessor) mc).tasp$getTimer();
         t.tasp$setResidual(partial);
         t.tasp$setPausedResidual(partial);
+        sounds.setTick(tickCount);
+        sounds.setPaused(paused);
         current = alpha > 0 ? Interp.frames(a, b, (float) alpha) : a;
         shownIndex = i;
         applyFrameState();
@@ -216,6 +231,19 @@ final class ReplaySession {
     /** True once the replay world existed; if it disappears afterwards the user disconnected. */
     boolean hadLevel;
 
+    void setOutputTime(double t) { outTime = t; }
+
+    double outputTime() { return outTime; }
+
+    /** Output times of the recorded sound starts (for the export A/V sync test). */
+    private final List<Double> playTimes = new ArrayList<>();
+
+    /** True when a recorded sound starts in the output-time interval (from, to]. */
+    boolean soundStartsIn(double from, double to) {
+        for (double t : playTimes) if (t > from && t <= to) return true;
+        return false;
+    }
+
     void togglePause() { paused = !paused; }
 
     void step(int frames) {
@@ -229,6 +257,8 @@ final class ReplaySession {
     }
 
     void close() {
+        sounds.stopAll();
+        sounds.setPaused(false);
         if (conn != null) conn.close();
         conn = null;
     }

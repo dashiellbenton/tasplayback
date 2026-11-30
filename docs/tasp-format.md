@@ -77,6 +77,26 @@ The previous key starts at `(0, 0, 0.0, 0)` in each chunk.
 
 Strings are a varint byte length followed by UTF-8.
 
+How the fields are filled (M4):
+
+- A PLAY is written once the game has resolved the instance (variant, volume, pitch), before the engine
+  checks the category volume. So a sound that was muted by the player's volume settings is still recorded.
+- `id` is unique per PLAY. If the game plays the same instance again (a looping sound with a repeat delay is
+  replayed by the game after each pass), that is a new PLAY with a new id.
+- `volume` is the instance volume before category/master volumes and before clamping; `pitch` is clamped
+  to [0.5, 2]. Consumers clamp `volume` to [0, 1] and apply their own category volumes.
+- `attenuationDistance` is the distance handed to the audio library: `max(volume, 1) × the sound's
+  attenuation distance` on 1.21.11, `max(volume, 1) × 16` on 1.12.2.
+- `looping` with `delayTicks > 0` means the game re-plays the sound itself; only `looping` with
+  `delayTicks == 0` loops in the audio device.
+- UPDATE is written for tickable sounds when volume, pitch or position changed during a sound tick.
+  STOP is written when the game stops an instance (not when a sound simply ends). STOP_ALL when the engine
+  stops everything (world change).
+- 1.12.2 has no listener-relative sounds (`relative` is always false; UI sounds are unattenuated sounds
+  at the world origin).
+- Time keys: a sound started during a client tick has partial tick 0 (the tick boundary); a sound
+  started outside a tick (screen input) has the partial tick of the frame being prepared.
+
 ### Frame records (`frames.bin`, version 1)
 
 Each field is coded against the same field of the previous frame in the chunk (an all-zero record at

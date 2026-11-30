@@ -61,6 +61,26 @@ public final class PlaybackClock {
         }
     }
 
+    private PlaybackClock(TimeKey[] keys, double[] out) {
+        this.ticksPerSecond = 20.0;
+        this.speed = 1.0;
+        this.frozen = FrozenSpanPolicy.COLLAPSE;
+        this.keys = keys;
+        this.out = out;
+    }
+
+    /**
+     * Output time = the recorded wall-clock time of each frame, as the game actually presented it (for A/B
+     * comparison with what the game played live; exports use game time). Never runs backwards.
+     */
+    public static PlaybackClock wallClock(List<TimeKey> canonicalFrames, long[] wallNanos) {
+        if (wallNanos.length != canonicalFrames.size()) throw new IllegalArgumentException("wallNanos length mismatch");
+        TimeKey[] k = canonicalFrames.toArray(new TimeKey[0]);
+        double[] o = new double[k.length];
+        for (int i = 1; i < k.length; i++) o[i] = Math.max(o[i - 1], (wallNanos[i] - wallNanos[0]) / 1e9);
+        return new PlaybackClock(k, o);
+    }
+
     public static PlaybackClock realTime(List<TimeKey> canonicalFrames) {
         return new PlaybackClock(canonicalFrames, null, 20.0, 1.0, FrozenSpanPolicy.COLLAPSE);
     }

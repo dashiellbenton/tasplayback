@@ -11,9 +11,10 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
 
-/** Lists recordings in {@code .minecraft/tasplayback/recordings}. */
+/** Lists recordings in {@code .minecraft/tasplayback/recordings}; plays one, or exports it as a 60 fps video. */
 public final class LegacyReplayListScreen extends GuiScreen {
     private final GuiScreen parent;
+    private static final int EXPORT = 2000;
     private final List<Path> files = new ArrayList<>();
 
     public LegacyReplayListScreen(GuiScreen parent) { this.parent = parent; }
@@ -28,7 +29,8 @@ public final class LegacyReplayListScreen extends GuiScreen {
         buttonList.clear();
         int y = 32;
         for (int i = 0; i < Math.min(files.size(), (height - 64) / 24); i++) {
-            buttonList.add(new GuiButton(i, width / 2 - 150, y, 300, 20, files.get(i).getFileName().toString()));
+            buttonList.add(new GuiButton(i, width / 2 - 150, y, 236, 20, files.get(i).getFileName().toString()));
+            buttonList.add(new GuiButton(EXPORT + i, width / 2 + 90, y, 60, 20, "Export"));
             y += 24;
         }
         buttonList.add(new GuiButton(1000, width / 2 - 50, height - 28, 100, 20, "Back"));
@@ -36,6 +38,7 @@ public final class LegacyReplayListScreen extends GuiScreen {
 
     @Override protected void actionPerformed(GuiButton b) {
         if (b.id == 1000) mc.displayGuiScreen(parent);
+        else if (b.id >= EXPORT && b.id - EXPORT < files.size()) LegacyClient.get().startExport(files.get(b.id - EXPORT), Integer.getInteger("tasplayback.exportFps", 60));
         else if (b.id >= 0 && b.id < files.size()) LegacyClient.get().startReplay(files.get(b.id), LegacyReplaySession.Mode.REALTIME);
     }
 
