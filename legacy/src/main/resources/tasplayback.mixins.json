@@ -29,6 +29,9 @@
     "PacketThreadUtilLegacyMixin",
     "PlayerControllerMPAccessor",
     "PlayerControllerMPLegacyMixin",
+    "SoundHandlerAccessor",
+    "SoundManagerAccessor",
+    "SoundManagerLegacyMixin",
     "WorldLegacyMixin"
   ],
   "injectors": { "defaultRequire": 1 }

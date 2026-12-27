@@ -42,6 +42,11 @@ public final class LegacyClient {
     private float lastWorldFov = 70f, lastHandFov = 70f;
     private final List<Double> verifyDiffs = new ArrayList<>();
     private boolean autoplayDone;
+    private Thread exportThread;
+    private boolean quitWhenExported;
+    private LegacyVideoExport video;
+
+    LegacyVideoExport video() { return video; }
     private boolean savedPauseOnLostFocus = true;
     private net.minecraft.client.tutorial.TutorialSteps savedTutorial;
     private final ThreadLocal<int[]> localAction = ThreadLocal.withInitial(() -> new int[1]);
@@ -97,6 +102,32 @@ public final class LegacyClient {
         if (recording != null && replay == null) recording.onGuiEvent(mc, type, payload);
     }
 
+    // ------------------------------------------------------------------ sound (SoundManagerLegacyMixin)
+
+    public void onSoundPlay(net.minecraft.client.audio.ISound instance, net.minecraft.client.audio.Sound sound, float volume, float pitch, float distance) {
+        if (recording != null && replay == null) recording.onSoundPlay(mc, instance, sound, volume, pitch, distance);
+    }
+
+    public void onSoundUpdate(net.minecraft.client.audio.ITickableSound instance) {
+        if (recording != null && replay == null) recording.onSoundUpdate(mc, instance);
+    }
+
+    public void onSoundStop(net.minecraft.client.audio.ISound instance) {
+        if (recording != null && replay == null) recording.onSoundStop(mc, instance);
+    }
+
+    public void onSoundStopAll() {
+        if (recording != null && replay == null) recording.onSoundStopAll(mc);
+    }
+
+    /** During replay only the recorded sounds play; the replayed world's own sounds are noted and dropped. */
+    public boolean suppressSound(net.minecraft.client.audio.ISound instance) {
+        LegacyReplaySession r = replay;
+        if (r == null || instance instanceof LegacyReplaySound) return false;
+        r.sounds.onLiveSound(instance);
+        return true;
+    }
+
     public void beginLocalAction() { localAction.get()[0]++; }
     public void endLocalAction() { localAction.get()[0]--; }
 
@@ -105,7 +136,18 @@ public final class LegacyClient {
     }
 
     public void onFrameRendered(float partial) {
+        if (quitWhenExported && (exportThread == null || !exportThread.isAlive())) {
+            quitWhenExported = false;
+            mc.shutdown();
+            return;
+        }
         if (recording != null && replay == null) recording.onFrameRendered(mc, partial, lastWorldFov, lastHandFov);
+        if (video != null) {
+            // the exported frame includes the replay cursor (and the sync-test flash), so read it after the overlay
+            LegacyOverlay.render(mc);
+            afterExportFrame();
+            return;
+        }
         if (replay != null) afterReplayFrame();
         LegacyOverlay.render(mc);
     }
@@ -199,6 +241,36 @@ public final class LegacyClient {
         if (mc.world != null) mc.loadWorld(null);
         mc.displayGuiScreen(new GuiMainMenu());
         writeVerifyReport(r);
+        writeSoundReport(r);
+        String wav = System.getProperty("tasplayback.exportWav");
+        if (wav != null) {
+            // off the game thread: the window keeps drawing and can be closed while the files are written
+            final java.nio.file.Path file = r.file;
+            exportThread = new Thread(() -> {
+                try {
+                    LegacySoundExport.export(mc, file, false);
+                    if (wav.equals("wall")) LegacySoundExport.export(mc, file, true);
+                } catch (IOException | RuntimeException e) {
+                    TASPlaybackLegacy.LOGGER.error("Sound export failed", e);
+                }
+            }, "TASPlayback-SoundExport");
+            exportThread.setDaemon(true);
+            exportThread.start();
+        }
+    }
+
+    private void writeSoundReport(LegacyReplaySession r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("recording", r.file.getFileName().toString());
+        m.putAll(r.sounds.report.toJson());
+        try {
+            Path out = TASPlaybackLegacy.glue().gameDir().resolve("tasplayback").resolve("sound-report.json");
+            Files.createDirectories(out.getParent());
+            Files.write(out, Json.write(m).getBytes(StandardCharsets.UTF_8));
+            TASPlaybackLegacy.LOGGER.info("Wrote {}", out);
+        } catch (IOException e) {
+            TASPlaybackLegacy.LOGGER.error("Could not write sound report", e);
+        }
     }
 
     /** Called after the vanilla timer update during replay. */
@@ -206,6 +278,13 @@ public final class LegacyClient {
         LegacyReplaySession r = replay;
         if (r.hadWorld && mc.world == null) { stopReplay(); timer.elapsedTicks = 0; return; }
         try {
+            if (video != null) {
+                if (pressed(Keyboard.KEY_ESCAPE)) { video.abort(); message("TASPlayback: " + video.status()); video = null; stopReplay(); timer.elapsedTicks = 0; return; }
+                if (!video.rendering()) { timer.elapsedTicks = 0; return; } // mixing the sound first, or finishing
+                r.setOutputTime(video.nextTime(r.clock.duration()));
+                r.advance(timer);
+                return;
+            }
             r.advance(timer);
             pollReplayKeys(r);
         } catch (IOException | RuntimeException e) {
@@ -225,6 +304,35 @@ public final class LegacyClient {
         if (pressed(Keyboard.KEY_ESCAPE)) stopReplay();
     }
 
+    /** Starts a video export of {@code file} at {@code fps} (writes {@code <recording>.mp4} next to it). */
+    public void startExport(Path file, int fps) {
+        startReplay(file, LegacyReplaySession.Mode.EXPORT);
+        if (replay == null) return;
+        video = LegacyVideoExport.start(mc, file, fps);
+        message("TASPlayback: " + video.status());
+    }
+
+    private void afterExportFrame() {
+        LegacyVideoExport v = video;
+        if (v.rendering() && replay != null) v.capture(mc);
+        if (v.state() == LegacyVideoExport.State.FAILED) {
+            message("TASPlayback: " + v.status());
+            video = null;
+            stopReplay();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        } else if (v.readyToFinish()) {
+            video = null;
+            stopReplay();
+            exportThread = new Thread(() -> {
+                v.finish();
+                mc.addScheduledTask(() -> message("TASPlayback: " + v.status()));
+            }, "TASPlayback-ExportFinish");
+            exportThread.setDaemon(true);
+            exportThread.start();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        }
+    }
+
     private void afterReplayFrame() {
         LegacyReplaySession r = replay;
         if (r.mode == LegacyReplaySession.Mode.STEP_FRAMES && r.current != null) {
@@ -237,7 +345,7 @@ public final class LegacyClient {
         }
         if (r.finished && Boolean.getBoolean("tasplayback.exitAfterReplay")) {
             stopReplay();
-            mc.shutdown();
+            quitWhenExported = true;
         }
     }
 
@@ -275,14 +383,16 @@ public final class LegacyClient {
 
     private void maybeAutoplay() {
         if (autoplayDone) return;
-        String auto = System.getProperty("tasplayback.autoplay");
+        String video = System.getProperty("tasplayback.exportVideo");
+        String auto = video != null ? video : System.getProperty("tasplayback.autoplay");
         if (auto == null) return;
         if (LegacyDevTest.active() && !(LegacyDevTest.done() && mc.world == null && mc.currentScreen != null)) return;
         if (!LegacyDevTest.active() && !(mc.currentScreen instanceof GuiMainMenu)) return;
         autoplayDone = true;
         try {
             Path p = auto.equals("latest") ? latestRecording() : Paths.get(auto);
-            if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? LegacyReplaySession.Mode.STEP_FRAMES : LegacyReplaySession.Mode.REALTIME);
+            if (p != null && video != null) startExport(p, Integer.getInteger("tasplayback.exportFps", 60));
+            else if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? LegacyReplaySession.Mode.STEP_FRAMES : LegacyReplaySession.Mode.REALTIME);
         } catch (IOException e) {
             TASPlaybackLegacy.LOGGER.error("autoplay failed", e);
         }

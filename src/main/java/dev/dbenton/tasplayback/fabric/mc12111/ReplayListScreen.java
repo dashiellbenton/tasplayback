@@ -13,7 +13,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
 
-/** Lists recordings in {@code .minecraft/tasplayback/recordings} and starts one. */
+/** Lists recordings in {@code .minecraft/tasplayback/recordings}; plays one, or exports it as a 60 fps video. */
 public final class ReplayListScreen extends Screen {
     private final Screen parent;
 
@@ -32,7 +32,9 @@ public final class ReplayListScreen extends Screen {
         int y = 32;
         for (Path p : files.subList(0, Math.min(files.size(), (height - 64) / 24))) {
             addRenderableWidget(Button.builder(Component.literal(p.getFileName().toString()),
-                    b -> TaspClient.get().startReplay(p, ReplaySession.Mode.REALTIME)).bounds(width / 2 - 150, y, 300, 20).build());
+                    b -> TaspClient.get().startReplay(p, ReplaySession.Mode.REALTIME)).bounds(width / 2 - 150, y, 236, 20).build());
+            addRenderableWidget(Button.builder(Component.literal("Export"),
+                    b -> TaspClient.get().startExport(p, Integer.getInteger("tasplayback.exportFps", 60))).bounds(width / 2 + 90, y, 60, 20).build());
             y += 24;
         }
         addRenderableWidget(Button.builder(Component.literal("Back"), b -> onClose()).bounds(width / 2 - 50, height - 28, 100, 20).build());

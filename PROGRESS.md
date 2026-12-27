@@ -6,10 +6,10 @@
 | 0 Build skeleton | Done |
 | 1 core | Done |
 | 2 Vertical slice (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
-| **3 GUI Tier 1 (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric)** | **Done** |
-| 4 Sound | not started |
-| 5 Exporter | not started |
-| 6 Port all Fabric nodes | not started |
+| 3 GUI Tier 1 (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
+| 4 Sound (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
+| 5 Exporter (1.21.11, 1.12.2-forge, 1.12.2-legacyfabric) | Done |
+| **6 Port to 1.14.4, 1.16.5, 1.20.1, 26.3** | **Done** |
 | 7 Savestate/tickrate integrations | not started |
 | 8 Tier 2, polish, CI, docs | not started |
 
@@ -18,17 +18,213 @@
 "Boots" = the dev client started headless (Xvfb + Mesa llvmpipe), logged TASPlayback's init line, logged the
 smoke mixin line (proving mixin + remapping work), and reached the title screen with no crash report.
 
-| Node | Loader / toolchain | Java | Jar builds | Mixin target namespace in jar | Boots | Record + replay (M2) | GUI screens (M3) | Notes |
-|---|---|---|---|---|---|---|---|---|
-| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | |
-| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | |
-| 1.14.4 | Fabric, Loom 1.19.4 (remap), Mojang mappings | 8 | ✅ | `class_310` (Fabric intermediary) | ✅ | not yet (M6) | not yet (M6) | |
-| 1.16.5 | same | 8 | ✅ | intermediary | ✅ | not yet (M6) | not yet (M6) | |
-| 1.20.1 | same | 17 | ✅ | intermediary | ✅ | not yet (M6) | not yet (M6) | |
-| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | |
-| 26.3 | Fabric, Loom 1.19.4 (no remap), unobfuscated | 25 | ✅ | `net/minecraft/client/Minecraft` | ✅ | not yet (M6) | not yet (M6) | headless needs `SDL_VIDEO_FORCE_EGL=1` (see below) |
+| Node | Loader / toolchain | Java | Jar builds | Mixin target namespace in jar | Boots | Record + replay (M2) | GUI screens (M3) | Sound (M4) | Export (M5) | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.14.4 | Fabric, Loom 1.19.4 (remap), Mojang mappings | 8 | ✅ | `class_310` (Fabric intermediary) | ✅ | ✅ avg diff 0.07 (M6) | ✅ (M6) | ✅ | ✅ | RNG tripwire not measurable |
+| 1.16.5 | same | 8 | ✅ | intermediary | ✅ | ✅ avg diff 0.10 (M6) | ✅ (M6) | ✅ | ✅ | RNG tripwire not measurable |
+| 1.20.1 | same | 17 | ✅ | intermediary | ✅ | ✅ avg diff 0.17 (M6) | ✅ (M6) | ✅ | ✅ | |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 26.3 | Fabric, Loom 1.19.4 (no remap), unobfuscated | 25 | ✅ | `net/minecraft/client/Minecraft` | ✅ | ✅ avg diff 0.88 (M6) | ✅ (M6) | ✅ | ✅ | headless needs `SDL_VIDEO_FORCE_EGL=1` (see below); under KWin it uses Vulkan |
 
 Evidence: `docs/m0/smoke-contact-sheet.jpg` (title screens of all seven, in table order).
+
+## Milestone 6 report: port to 1.14.4, 1.16.5, 1.20.1 and 26.3
+
+### What works
+Recording, replay (world, camera, HUD, hand, cursor, GUI screens), sound and video export now run on all
+seven nodes. Each new node is its own era package with its own mixin config (`fabric/mc1144`, `mc1165`,
+`mc1201`, `mc263`), copied from the nearest working era and adapted against that version's decompiled
+sources. Per era, the main differences:
+
+- **26.3** (from `mc12111`): the frame is split into update, extract and render. Screens, overlay state and
+  F1 moved to `Gui`/`Hud`; GUI drawing is `GuiGraphicsExtractor`, and the overlay is injected into
+  `Gui.extractRenderState`. Camera pose and both FOVs are set inside `Camera.update` (before culling). Arm
+  swing is `LivingEntity.SwingState`; the first-person hand state is on the player; SDL3 input
+  (`onMove` relative motion, `CharacterEvent` without modifiers); GPU classes in `com.mojang.renderpearl`.
+- **1.20.1** (from `mc12111`): the singleplayer channel passes packet objects, so the world stream records
+  each play packet **encoded when the main thread handles it** (as on 1.12.2) by wrapping the task
+  `PacketUtils` schedules; bundles are recorded as their parts. Replay decodes and handles them on a play
+  listener over an `EmbeddedChannel`. NBT item stacks, the old `Timer`, raw GLFW callbacks, `PoseStack`
+  GUI, synchronous screenshots, `OggAudioStream`, `glReadPixels` export read-back.
+- **1.16.5** (from `mc1201`, Java 8): nullable packet ids and `createPacket` + `read`; client block changes
+  are recorded inside the player's own break/place actions (no prediction handler before 1.19, the
+  1.12.2 approach); entity/inventory fields instead of getters; walk animation fields on `LivingEntity`;
+  F3 lines via `get{Game,System}Information`; `TextComponent`, `Button` constructors.
+- **1.14.4** (from `mc1165`): fixed-function GUI (`GlStateManager`, no `PoseStack`); `mc.window`; entity
+  `x/y/z` fields; `thirdPersonView` instead of `CameraType`; `MultiPlayerLevel`; 3-argument `setBlock`;
+  `Timer.advanceTime` returns nothing (the replay sets `timer.ticks`); level type `FLAT`; float sound
+  positions.
+
+Shared fixes found while porting:
+- **Local connection race (all modern eras).** `Connection.channel` is set in `channelActive` on the netty
+  thread and could still be null when `connectToLocalServer` returned; on 26.3 this aborted the world load
+  once. The recorder now takes the channel from the completed connect future.
+- The scripted session on 1.14.4 and 1.16.5 disables block drops: whether the broken block's drop is
+  picked up depends on integrated-server thread timing, which made even two runs without recording differ
+  (seen once in each direction across runs).
+
+### How I verified it
+All runs headless (virtual KWin session, real GPU), this machine. `buildAll` builds all 7 jars; core tests
+70/70 on Java 21 and Java 8.
+
+| Node | Image diff avg / max (frames compared) | Sounds recorded / replayed | Mix vs. live output (correlation) | Determinism off = off = on | RNG tripwire | Export frames (expected) | Sync clicks inside their frame |
+|---|---|---|---|---|---|---|---|
+| 26.3 | 0.88 / 60.5 (169; max = world join) | 31 / 31 | 0.958 | ✅ | 0 | 2010 (2010) | 30 of 31 |
+| 1.20.1 | 0.17 / 20.1 (185) | 32 / 32 | 0.921 | ✅ | 0 | 1970 (1970) | 31 of 31 |
+| 1.16.5 | 0.10 / 1.28 (191) | 34 / 34 | 0.932 | ✅ | not measurable | 1934 (1934) | 31 of 31 |
+| 1.14.4 | 0.07 / 1.63 (192) | 33 / 33 | 0.776 | ✅ | not measurable | 1934 (1934) | 33 of 33 |
+
+Exported frames checked by eye on every node: upright, GUI and cursor drawn.
+
+### Remaining differences and open risks
+- **Intermittent image-diff plateau on the modern nodes.** Some runs (1.21.11, 26.3, 1.20.1) show a steady
+  2–3.5 mean difference over the first ~7 s instead of ~0; reruns of the same node are clean. The timing
+  matches a toast (the replay logs toast in/out sounds there). Not yet explained; needs a captured bad run.
+- **26.3 computes a sound's pitch only after it got a channel**, so sounds muted by their category volume
+  are not recorded on this node (1.21.11 and older record them).
+- **1.14.4's offline mix matches its live output less well** (correlation 0.776) than the other modern
+  nodes (0.92–0.96); timing matches (median −5 ms). Same open question as the 1.12.2 mix (M4).
+- **1.14.4 and 1.16.5** use `java.util.Random`, so the RNG tripwire cannot be measured there (as on 1.12.2);
+  determinism still holds.
+- 1.16.5 was exported before the drop change in its script; the change only affects the scripted session.
+- The `fabric.mod.json` version ranges per node (e.g. 1.16.5 → `>=1.16.2 <=1.16.5`) are still unchecked
+  against the range endpoints; only the named versions were tested.
+
+## Milestone 5 report: video exporter on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
+
+### What works
+- **Export a recording to MP4** (H.264 CRF 18 + AAC, 60 fps by default) next to the recording as
+  `<recording>.mp4`. In game: the new **Export** button beside each recording in *TAS Replays*. Dev trigger:
+  `-Dtasplayback.exportVideo=latest|<path>`, `-Dtasplayback.exportFps=N`, `-Dtasplayback.ffmpeg=<path>`.
+  Esc cancels. Needs `ffmpeg` on the PATH.
+- **How:** the replay runs in a new `EXPORT` mode. Output frame `n` shows time `n / fps` of the playback
+  clock (game time at 20 TPS, frozen spans collapsed); in-between recorded frames are interpolated as in
+  real-time playback. The sound mix (`RecordingMix`, M4) is rendered first on a worker thread; then each
+  finished frame (world, GUI, replay cursor; no status line) is read back and streamed as raw RGBA into
+  ffmpeg through `core/export/FramePipe` (writer thread, bounded queue, back-pressure on the render
+  thread). ffmpeg muxes the WAV (`-shortest`). The final wait for ffmpeg runs off the render thread.
+  - 1.21.11 (`VideoExport`): asynchronous GPU read-back with `copyTextureToBuffer` + a mapped buffer (the
+    same API vanilla screenshots use, without their per-pixel conversion).
+  - 1.12.2 (`LegacyVideoExport`): synchronous `glReadPixels` after the overlay. Fine at the sizes tested;
+    double-buffered PBOs remain an option if larger exports are too slow.
+- **No live sound during export**; the replayed world's own sounds are still dropped.
+- **`core/export/ExportTimeline`** (frame count and times) and **`FramePipe`**, both unit-tested.
+
+### How I verified it
+`./gradlew :core:test :core:testJava8`: 70 tests, all passing on Java 21 and Java 8 (new: frames arrive in
+order through a real child process; an encoder that exits early is reported; timeline frame counts,
+including 29.97 fps).
+
+`scripts/export-verify.sh` records the scripted session, exports it at 60 fps with
+`-Dtasplayback.exportSyncTest=true`, and checks the file with `scripts/check-export.py`. In sync-test mode
+the mix replaces every recorded sound with a 5 ms click (no distance attenuation), and the exporter paints
+a frame white when a recorded sound starts within it. So every white frame `t` must have a click in
+`(t − 1/60 s, t]`, i.e. an offset between −16.7 ms and 0. All runs headless (KWin), 854×480:
+
+| Node | Frames (expected) | Video / audio length | Flash frames with their click inside the frame interval (±2 ms) | Offsets |
+|---|---|---|---|---|
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.21.11, recorded at tick rate 5 | 1938 (1938) | 32.300 / 32.299 s | 30 of 31 | median −9.0 ms |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
+
+The tick-rate-5 recording took about 128 s of wall time for its 640 ticks (128 one-second chunks) and
+exported to 32.3 s, as game time at 20 TPS should. This is PLAN's M5 acceptance case (60 fps export of a
+low-tickrate recording, A/V sync checked with a click track).
+
+Exporting 32 s took about 34 s at 854×480 (libx264 `medium`) on this machine. Exported frames were checked
+by eye: upright, GUI and tooltips present, cursor drawn.
+
+### Found and fixed
+- **The 1.21.11 replay cursor rendered as the missing-texture square.** The mod runs without Fabric API,
+  so its assets never reach the resource manager and the cursor sprite did not exist (the M2/M3 image
+  tests ran with `noCursor`, which hid it). The cursor is now drawn from the PNG in the mod jar.
+- A race in both exporters: the sound mix could finish between a skipped replay advance and the end of the
+  same frame, so a frame was captured before the timeline existed (failed to start ffmpeg). Only frames the
+  replay was advanced to are captured now.
+
+### Open risks
+- **Export size is the current window's framebuffer size** (rounded down to even). The GUI is exact only
+  when it matches the recorded window size; a resolution option (render to an off-screen target) is not
+  built yet.
+- The *Export* buttons were not clicked in a test (the scripted path calls the same method).
+- Image-sequence output (supported by `FfmpegCommand`) is not exposed yet; settings UI comes in M8.
+- The 1.12.2 click offsets sit at the early edge of the frame interval, up to 3 ms outside it. Below one
+  sample block of the detector plus AAC framing, but not explained exactly.
+
+## Milestone 4 report: sound on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
+
+### What works
+- **Recording.** Every sound the game starts is written to `sounds.bin` (format: `docs/tasp-format.md`,
+  "How the fields are filled"). The hook sits after the game resolved the variant, volume and pitch, so it
+  only reads the results; nothing re-rolls. Tickable sounds (minecarts, elytra, ...) record UPDATE events when
+  volume, pitch or position change; STOP and STOP_ALL are recorded too. Sounds started in a client tick are
+  keyed to the tick boundary.
+  - 1.21.11: `SoundEngineEraMixin` (`SoundEngine.play` after `calculatePitch`, `tickInGameSound`, `stop`, `stopAll`).
+  - 1.12.2: `SoundManagerLegacyMixin` (`SoundManager.playSound` after `getClampedPitch`, `updateAllSounds`,
+    `stopSound`, `stopAllSounds`). The injection points exist in both the Forge-patched and the vanilla
+    (LegacyFabric) method bodies; no `@Redirect`, so no clash with TASmod.
+- **Live playback.** During replay the replayed world's own sounds are dropped, and the recorded ones play
+  through the real sound engine as replay sound instances that carry the recorded variant (`ReplaySound`,
+  `LegacyReplaySound`). They run at their recorded tick and frame, subtitles still work, recorded updates
+  move them, and pausing the replay pauses them. The viewer's category volumes apply.
+- **Offline mix (audio half of M5).** `core/audio/SoundSchedule` turns sound events into scheduled sounds on
+  a `PlaybackClock`, plus a listener track from the recorded camera; `RecordingMix` renders a recording to a
+  48 kHz WAV. OGGs come from the game's resource manager and are decoded with the game's own JOrbis
+  (1.21.11: `JOrbisAudioStream`; 1.12.2: the `com.jcraft.jorbis` library paulscode ships, decode loop in
+  `LegacySoundExport`). Nothing is vendored. Distance model per node: linear, clamped, reference 0, rolloff 1,
+  max = recorded attenuation distance (1.21.11 `Channel.linearAttenuation`; paulscode's linear gain on 1.12.2).
+  Dev trigger: `-Dtasplayback.exportWav=true` writes `<recording>.wav` after a replay (`=wall` also writes
+  `<recording>.wall.wav` on the recorded wall clock, for A/B checks). The export runs off the game thread.
+- **Tests run headless on a desktop without Xvfb.** `scripts/devtest.sh` falls back to a virtual KWin
+  session (`kwin_wayland --virtual` + Xwayland), which renders off-screen on the real GPU. Game audio goes
+  to OpenAL Soft's wave backend (`<log>.wav`), so no speakers are used and the file is what the game played.
+  `scripts/compare-audio.py` compares two WAVs by loudness envelope.
+
+### How I verified it
+`./gradlew :core:test :core:testJava8`: 67 tests, all passing on Java 21 and Java 8 (13 new in
+`SoundScheduleTest`: tick-exact placement, clamping, stop/update/stop-all, delayed loops, missing files,
+category gain, listener track, mixing at the scheduled sample).
+
+Scripted record → replay (`scripts/record-replay-verify.sh`, this machine, RTX 3050):
+
+| Node | Display | Image diff avg / max | Sounds recorded / replayed | Offline mix vs. live game output: envelope correlation, median local lag, RMS live / mix |
+|---|---|---|---|---|
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
+
+Determinism (`scripts/determinism.sh`, off = off = on): identical on all three nodes; RNG tripwire on
+1.21.11: 0 violations.
+
+The A/B comparison uses the mix on the recorded wall clock (`.wall.wav`). The game-time mix (the export
+timeline) differs from the live output by design: the live 1.12.2 client ran about 0.5% slower than
+20 TPS in wall time (lag drifts 0 → 130 ms over 27 s), and paused spans are collapsed.
+
+### Remaining differences and open risks
+- **The 1.12.2 mix matches less well than 1.21.11** (correlation 0.76–0.81 vs 0.94–0.98; Forge mix 25%
+  louder). Likely causes, not yet checked: paulscode's listener is the player entity, not the camera
+  (third-person shots), UI sounds sit at the world origin and are panned, and 1.12.2 clamps
+  `volume × category` together. Timing matches (median lag ≤ 10 ms).
+- **What is recorded depends on the audio device.** If the engine has no device (OpenAL failed to open),
+  the game plays nothing and nothing is recorded. On 1.12.2 a master volume of 0 also skips recording.
+- **The "replayed world made the same sound" match is low (12–24%)** by nature: footsteps and block-hit
+  sounds come from local-player simulation, which replay restores instead of simulating. The recorded
+  sounds are what is heard, so this does not affect playback.
+- **Music in replay** is the recorded music; the replayed client's music manager keeps trying to start
+  its own track (dropped). Sounds of paused spans: paused in the recording and collapsed in the export.
+- **Speed ≠ 1:** live playback keeps pitch; sounds start at the right game time but play at normal speed.
+- **Found and fixed while testing:**
+  - On a desktop the 1.21.11 dev window could start unfocused and open the pause menu; DevTest and replay
+    now turn off pause-on-lost-focus (1.12.2 already did).
+  - The 1.12.2 DevTest could hang forever on world exit: `sendQuittingDisconnectingPacket()` made the
+    integrated server stop itself, and `loadWorld(null)` then waited on a task of the stopped server. It
+    now calls only `loadWorld(null)`.
+- **Still needs a human:** an A/B listening check (the envelope numbers above are the objective part), plus
+  the open checks from §3.4 of HANDOFF.md.
 
 ## Milestone 3 report: GUI screens (Tier 1) on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric
 
@@ -73,9 +269,9 @@ compares the final state with recording off, off, and on.
 
 | Node | Frames compared | Mean abs diff (0-255) avg / max | Determinism off = off = on |
 |---|---|---|---|
-| 1.21.11 | 60 | 0.29 / 9.4 (max = frame 0, loading screen; GUI frames 0–238 px different) | ✅ |
-| 1.12.2-forge | 116 | 0.02 / 0.64 (max = world-join frames) | ✅ |
-| 1.12.2-legacyfabric | 116 | 0.02 / 0.60 (max = world-join frames) | ✅ |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
 
 The final inventory after replay is identical to the recording on every node (1 stone in slot 10, 29 in
 slot 12). Record-vs-replay contact sheets are in `docs/m3/` (recording on the left, replay on the right).
@@ -138,9 +334,9 @@ thumbnails captured every 10 frames, then replays it frame by frame in a fresh c
 
 | Node | Frames compared | Mean abs diff (0-255) avg / max | Full-size frames pixel-identical | Determinism off = off = on | RNG tripwire |
 |---|---|---|---|---|---|
-| 1.21.11 | 30 | 0.51 / 8.8 (max = frame 0, loading screen) | not measured this run; HUD region 0 px in all | ✅ bit-identical | ✅ avg diff 0.29 | ✅ 0 violations |
-| 1.12.2-forge | 63 | 0.04 / 0.54 | 13 of 16 | ✅ bit-identical | ✅ avg diff 0.02 | n/a (see risks) |
-| 1.12.2-legacyfabric | 63 | 0.03 / 0.87 | 10 of 16 (others: horizon line, ≤ 1627 px) | ✅ bit-identical | ✅ avg diff 0.02 | n/a |
+| 1.21.11 | same | 21 | ✅ | `class_310` | ✅ | ✅ avg diff 0.51 | ✅ avg diff 0.29 | ✅ | ✅ | |
+| 1.12.2-forge | Forge 14.23.5.2847, RFG 2.0.6, MixinBooter 12.5 | 8 | ✅ | MCP class names + SRG refmap | ✅ | ✅ avg diff 0.04 | ✅ avg diff 0.02 | ✅ | ✅ | |
+| 1.12.2-legacyfabric | LegacyFabric, legacy-looming 1.16.1 (Loom 1.16.3), `net.legacyfabric:yarn:1.12.2+build.mcp` | 8 | ✅ | `net/minecraft/class_1600` (LegacyFabric intermediary, same as released TASmod) | ✅ | ✅ avg diff 0.03 | ✅ avg diff 0.02 | ✅ | ✅ | |
 
 Evidence: `docs/m2/1.21.11-record-vs-replay.jpg`, `docs/m2/1.12.2-record-vs-replay.jpg`.
 
@@ -290,3 +486,6 @@ runtime of the 1.12.2–1.16.5 nodes). `buildAll` now depends on both test runs.
 - 2026-11-27: Milestone 1. `core` complete, 54 tests green on Java 21 and Java 8. Details above.
 - 2026-11-27: Milestone 2. Record + replay on 1.21.11, 1.12.2-forge and 1.12.2-legacyfabric; verified frame by frame and with on/off determinism runs. Details above.
 - 2026-11-27: Milestone 3. GUI screens record and replay on 1.21.11 (M3a) and both 1.12.2 nodes (M3b); verified frame by frame, determinism unchanged. Details above.
+- 2026-11-27: Milestone 4. Sound recorded and played back on 1.21.11 and both 1.12.2 nodes, offline WAV mix; verified record/replay, determinism and live-vs-mix audio. Details above.
+- 2026-11-29: Milestone 5. Video export (MP4 with the offline sound mix) on 1.21.11 and both 1.12.2 nodes; frame counts exact, A/V sync within one frame by click-track test, including a tick-rate-5 recording. Details above.
+- 2026-11-29: Milestone 6. Recording, replay, sound and export ported to 26.3, 1.20.1, 1.16.5 and 1.14.4 (one era each); all seven nodes verified headless. Details above.

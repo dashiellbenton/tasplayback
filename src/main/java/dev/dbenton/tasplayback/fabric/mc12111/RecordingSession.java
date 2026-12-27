@@ -18,6 +18,10 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.resources.sounds.Sound;
+import net.minecraft.client.resources.sounds.SoundInstance;
+import net.minecraft.client.resources.sounds.TickableSoundInstance;
+import dev.dbenton.tasplayback.core.sound.SoundEvent;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.server.packs.repository.Pack;
@@ -50,6 +54,11 @@ final class RecordingSession {
     private long lastTickOfSegment;
     private volatile long nettyTick;
     private volatile long nettyFrame;
+    private boolean inTick;
+    private long nextSoundId = 1;
+    /** Live sound instances to their recording id (weak: the engine drops finished instances without telling us). */
+    private final java.util.Map<SoundInstance, Long> soundIds = new java.util.WeakHashMap<>();
+    private final java.util.Map<Long, double[]> lastSoundUpdate = new java.util.HashMap<>();
 
     private RecordingSession(AsyncRecorder recorder, Path partDir, Path target, int thumbnailEvery) {
         this.recorder = recorder;
@@ -128,6 +137,7 @@ final class RecordingSession {
     }
 
     void onTickStart(Minecraft mc, boolean pauseFlag) {
+        inTick = true;
         if (segment < 0) return;
         if (mc.level != null && !pauseFlag && mc.level.tickRateManager().runsNormally()) {
             tickCount++;
@@ -137,6 +147,7 @@ final class RecordingSession {
     }
 
     void onTickEnd(Minecraft mc) {
+        inTick = false;
         if (segment < 0 || mc.player == null || mc.level == null) return;
         Tripwire.enter();
         try {
@@ -182,6 +193,59 @@ final class RecordingSession {
         long seq = tee.takeSeq(packet);
         if (seq < 0) return;
         recorder.offerEvent(StreamId.WORLD, WorldEvents.deliver(key(mc.getDeltaTracker().getGameTimeDeltaPartialTick(true)), seq));
+    }
+
+    // ------------------------------------------------------------------ sound
+
+    /** Sounds started inside a client tick happen at the tick boundary; others at the current frame's partial tick. */
+    private TimeKey soundKey(Minecraft mc) {
+        return inTick ? new TimeKey(segment, tickCount, 0f, frameCounter) : key(mc.getDeltaTracker().getGameTimeDeltaPartialTick(true));
+    }
+
+    void onSoundPlay(Minecraft mc, SoundInstance instance, Sound sound, float volume, float pitch) {
+        if (segment < 0) return;
+        Tripwire.enter();
+        try {
+            long id = nextSoundId++;
+            soundIds.put(instance, id);
+            SoundEvent e = SoundEvent.play(id, instance.getIdentifier().toString(), sound.getLocation().toString(),
+                    instance.getSource().getName(), volume, pitch, instance.getX(), instance.getY(), instance.getZ(), instance.isRelative());
+            e.streaming = sound.shouldStream();
+            e.looping = instance.isLooping();
+            e.attenuation = instance.getAttenuation() == SoundInstance.Attenuation.LINEAR ? SoundEvent.ATTENUATION_LINEAR : SoundEvent.ATTENUATION_NONE;
+            // the distance the engine hands to OpenAL (SoundEngine.play)
+            e.attenuationDistance = Math.max(volume, 1f) * sound.getAttenuationDistance();
+            e.delayTicks = instance.getDelay();
+            lastSoundUpdate.put(id, new double[] { volume, pitch, e.x, e.y, e.z });
+            recorder.offerEvent(StreamId.SOUNDS, e.toRecord(soundKey(mc)));
+        } finally {
+            Tripwire.exit();
+        }
+    }
+
+    void onSoundUpdate(Minecraft mc, TickableSoundInstance instance, float volume, float pitch) {
+        if (segment < 0) return;
+        Long id = soundIds.get(instance);
+        if (id == null) return;
+        double[] v = { volume, pitch, instance.getX(), instance.getY(), instance.getZ() };
+        if (java.util.Arrays.equals(v, lastSoundUpdate.get(id))) return;
+        lastSoundUpdate.put(id, v);
+        recorder.offerEvent(StreamId.SOUNDS, SoundEvent.update(id, volume, pitch, v[2], v[3], v[4]).toRecord(soundKey(mc)));
+    }
+
+    void onSoundStop(Minecraft mc, SoundInstance instance) {
+        if (segment < 0) return;
+        Long id = soundIds.remove(instance);
+        if (id == null) return;
+        lastSoundUpdate.remove(id);
+        recorder.offerEvent(StreamId.SOUNDS, SoundEvent.stop(id).toRecord(soundKey(mc)));
+    }
+
+    void onSoundStopAll(Minecraft mc) {
+        if (segment < 0) return;
+        soundIds.clear();
+        lastSoundUpdate.clear();
+        recorder.offerEvent(StreamId.SOUNDS, SoundEvent.stopAll().toRecord(soundKey(mc)));
     }
 
     void onFrameRendered(Minecraft mc, float worldFov, float handFov) {

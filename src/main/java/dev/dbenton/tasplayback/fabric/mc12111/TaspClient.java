@@ -42,7 +42,11 @@ public final class TaspClient {
     private float lastWorldFov = 70f, lastHandFov = 70f;
     private final List<Double> verifyDiffs = new ArrayList<>();
     private boolean autoplayDone;
+    private Thread exportThread;
+    private VideoExport video;
+    private boolean quitWhenExported;
     private net.minecraft.client.tutorial.TutorialSteps savedTutorial;
+    private boolean savedPauseOnLostFocus = true;
 
     private TaspClient() {}
 
@@ -55,6 +59,7 @@ public final class TaspClient {
     public boolean isReplaying() { return replay != null; }
     public boolean isRecording() { return recording != null; }
     ReplaySession replay() { return replay; }
+    RecordingSession recording() { return recording; }
 
     // ------------------------------------------------------------------ recording hooks
 
@@ -98,6 +103,11 @@ public final class TaspClient {
     }
 
     public void onFrameRendered() {
+        if (quitWhenExported && (exportThread == null || !exportThread.isAlive())) {
+            quitWhenExported = false;
+            mc.stop();
+            return;
+        }
         if (recording != null) recording.onFrameRendered(mc, lastWorldFov, lastHandFov);
         if (replay != null) afterReplayFrame();
     }
@@ -181,7 +191,9 @@ public final class TaspClient {
         try {
             DebugText.reset();
             replay = new ReplaySession(mc, file, mode);
-            // tutorial hints belong to the viewer, not to the recording
+            // the viewer's window focus must not pause the replay; tutorial hints belong to the viewer
+            savedPauseOnLostFocus = mc.options.pauseOnLostFocus;
+            mc.options.pauseOnLostFocus = false;
             savedTutorial = mc.options.tutorialStep;
             mc.options.tutorialStep = net.minecraft.client.tutorial.TutorialSteps.NONE;
             for (String p : replay.problems) TASPlaybackFabric.LOGGER.warn("Recording problem: {}", p);
@@ -198,9 +210,40 @@ public final class TaspClient {
         if (r == null) return;
         replay = null;
         r.close();
+        mc.options.pauseOnLostFocus = savedPauseOnLostFocus;
         if (savedTutorial != null) { mc.options.tutorialStep = savedTutorial; savedTutorial = null; }
         if (mc.level != null) mc.disconnectFromWorld(Component.literal("Replay finished"));
         writeVerifyReport(r);
+        writeSoundReport(r);
+        String wav = System.getProperty("tasplayback.exportWav");
+        if (wav != null) {
+            // off the game thread: the window keeps drawing and can be closed while the files are written
+            final java.nio.file.Path file = r.file;
+            exportThread = new Thread(() -> {
+                try {
+                    SoundExport.export(mc, file, false);
+                    if (wav.equals("wall")) SoundExport.export(mc, file, true);
+                } catch (IOException | RuntimeException e) {
+                    TASPlaybackFabric.LOGGER.error("Sound export failed", e);
+                }
+            }, "TASPlayback-SoundExport");
+            exportThread.setDaemon(true);
+            exportThread.start();
+        }
+    }
+
+    private void writeSoundReport(ReplaySession r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("recording", r.file.getFileName().toString());
+        m.putAll(r.sounds.report.toJson());
+        try {
+            Path out = mc.gameDirectory.toPath().resolve("tasplayback").resolve("sound-report.json");
+            Files.createDirectories(out.getParent());
+            Files.write(out, Json.write(m).getBytes(StandardCharsets.UTF_8));
+            TASPlaybackFabric.LOGGER.info("Wrote {}", out);
+        } catch (IOException e) {
+            TASPlaybackFabric.LOGGER.error("Could not write sound report", e);
+        }
     }
 
     /** Replaces the timer during replay. Returns the number of vanilla ticks to run (always 0: we tick ourselves). */
@@ -211,6 +254,13 @@ public final class TaspClient {
             return 0;
         }
         try {
+            if (video != null) {
+                if (pressed(GLFW.GLFW_KEY_ESCAPE)) { video.abort(); message("TASPlayback: " + video.status()); stopReplay(); return 0; }
+                if (!video.rendering()) return 0; // mixing the sound first, or waiting for the last read-backs
+                r.setOutputTime(video.nextTime(r.clock.duration()));
+                r.advance();
+                return 0;
+            }
             r.advance();
             pollReplayKeys(r);
         } catch (RuntimeException e) {
@@ -230,8 +280,38 @@ public final class TaspClient {
         if (pressed(GLFW.GLFW_KEY_DOWN)) r.speed = Math.max(1.0 / 16, r.speed / 2);
     }
 
+    /** Starts a video export of {@code file} at {@code fps} (writes {@code <recording>.mp4} next to it). */
+    public void startExport(Path file, int fps) {
+        startReplay(file, ReplaySession.Mode.EXPORT);
+        if (replay == null) return;
+        video = VideoExport.start(mc, file, fps);
+        message("TASPlayback: " + video.status());
+    }
+
+    private void afterExportFrame() {
+        VideoExport v = video;
+        if (v.rendering() && replay != null) v.capture(mc);
+        if (v.state() == VideoExport.State.FAILED) {
+            message("TASPlayback: " + v.status());
+            video = null;
+            stopReplay();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        } else if (v.readyToFinish()) {
+            video = null;
+            stopReplay();
+            exportThread = new Thread(() -> {
+                v.finish();
+                mc.execute(() -> message("TASPlayback: " + v.status()));
+            }, "TASPlayback-ExportFinish");
+            exportThread.setDaemon(true);
+            exportThread.start();
+            if (Boolean.getBoolean("tasplayback.exitAfterReplay")) quitWhenExported = true;
+        }
+    }
+
     private void afterReplayFrame() {
         ReplaySession r = replay;
+        if (video != null) { afterExportFrame(); return; }
         if (r.mode == ReplaySession.Mode.STEP_FRAMES && r.current != null) {
             final HudEvents.Thumbnail expected = r.recordedThumbnails.get(r.current.key.frame);
             if (expected != null) {
@@ -250,7 +330,7 @@ public final class TaspClient {
         }
         if (r.finished && Boolean.getBoolean("tasplayback.exitAfterReplay")) {
             stopReplay();
-            mc.stop();
+            quitWhenExported = true;
         }
     }
 
@@ -276,13 +356,15 @@ public final class TaspClient {
 
     private void maybeAutoplay() {
         if (autoplayDone) return;
-        String auto = System.getProperty("tasplayback.autoplay");
+        String video = System.getProperty("tasplayback.exportVideo");
+        String auto = video != null ? video : System.getProperty("tasplayback.autoplay");
         if (auto == null || mc.getOverlay() != null) return;
         if (DevTest.active() && !(DevTest.done() && mc.level == null && mc.screen != null && mc.getConnection() == null)) return;
         autoplayDone = true;
         try {
             Path p = auto.equals("latest") ? latestRecording() : Path.of(auto);
-            if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? ReplaySession.Mode.STEP_FRAMES : ReplaySession.Mode.REALTIME);
+            if (p != null && video != null) startExport(p, Integer.getInteger("tasplayback.exportFps", 60));
+            else if (p != null) startReplay(p, Boolean.getBoolean("tasplayback.stepFrames") ? ReplaySession.Mode.STEP_FRAMES : ReplaySession.Mode.REALTIME);
         } catch (IOException e) {
             TASPlaybackFabric.LOGGER.error("autoplay failed", e);
         }
@@ -311,6 +393,8 @@ public final class TaspClient {
             TASPlaybackFabric.LOGGER.warn("could not save debug image", e);
         }
     }
+
+    VideoExport video() { return video; }
 
     public String replayStatus() { return replay == null ? null : replay.status(); }
     public boolean recordingIndicator() { return recording != null || armed; }

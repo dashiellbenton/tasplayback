@@ -194,7 +194,9 @@ final class LegacyDevTest {
         for (KeyBinding k : mc.gameSettings.keyBindings) KeyBinding.setKeyBindState(k.getKeyCode(), false);
         mc.addScheduledTask(() -> {
             if (LegacyClient.get().isRecording()) LegacyClient.get().stopRecordingBlocking();
-            mc.world.sendQuittingDisconnectingPacket();
+            // no sendQuittingDisconnectingPacket(): the server would stop itself on the logout, and loadWorld then
+            // waits forever for a task on the stopped server (a race that hangs fast machines). loadWorld(null)
+            // logs the player out through the server's own shutdown instead.
             mc.loadWorld(null);
             mc.displayGuiScreen(new GuiMainMenu());
         });

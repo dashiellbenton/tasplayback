@@ -42,7 +42,8 @@ import java.util.Map;
  * the recording; the local player's state is restored after every tick.
  */
 final class LegacyReplaySession {
-    enum Mode { REALTIME, STEP_FRAMES }
+    /** EXPORT: output time is set from outside per output frame ({@link #setOutputTime}); no wall clock, no sound. */
+    enum Mode { REALTIME, STEP_FRAMES, EXPORT }
 
     private static final int MAX_TICKS_PER_FRAME = 200;
 
@@ -61,11 +62,14 @@ final class LegacyReplaySession {
         final SegmentFeed feed;
         final TickTrack hud;
         final dev.dbenton.tasplayback.core.replay.KeyedTrack gui;
-        Range(KeptRange kept, SegmentFeed feed, TickTrack hud, dev.dbenton.tasplayback.core.replay.KeyedTrack gui) {
-            this.kept = kept; this.feed = feed; this.hud = hud; this.gui = gui;
+        final dev.dbenton.tasplayback.core.replay.KeyedTrack sounds;
+        Range(KeptRange kept, SegmentFeed feed, TickTrack hud, dev.dbenton.tasplayback.core.replay.KeyedTrack gui,
+              dev.dbenton.tasplayback.core.replay.KeyedTrack sounds) {
+            this.kept = kept; this.feed = feed; this.hud = hud; this.gui = gui; this.sounds = sounds;
         }
     }
 
+    final LegacySoundReplay sounds;
     private int rangeIdx = -1;
     private EmbeddedChannel channel;
     private NetHandlerPlayClient handler;
@@ -86,6 +90,7 @@ final class LegacyReplaySession {
         this.mc = mc;
         this.file = file;
         this.mode = mode;
+        this.sounds = new LegacySoundReplay(mc, mode != Mode.EXPORT);
         TaspArchive.Recording rec = TaspArchive.open(file);
         this.problems = rec.problems();
         // the replayed player must be the recorded one (default skin and name come from the profile)
@@ -102,6 +107,7 @@ final class LegacyReplaySession {
         List<EventRecord> world = rec.stream(StreamId.WORLD).decodeAll(new EventCodec());
         List<EventRecord> hud = rec.stream(StreamId.HUD).decodeAll(new EventCodec());
         List<EventRecord> gui = rec.stream(StreamId.GUI).decodeAll(new EventCodec());
+        List<EventRecord> snd = rec.stream(StreamId.SOUNDS).decodeAll(new EventCodec());
         for (EventRecord e : hud) {
             if (e.type == HudEvents.THUMBNAIL) {
                 HudEvents.Thumbnail t = HudEvents.Thumbnail.from(e);
@@ -115,8 +121,12 @@ final class LegacyReplaySession {
             for (EventRecord e : hud) if (e.key.segment == kr.segment && e.type != HudEvents.THUMBNAIL) segHud.add(e);
             List<EventRecord> segGui = new ArrayList<>();
             for (EventRecord e : gui) if (e.key.segment == kr.segment) segGui.add(e);
+            List<EventRecord> segSnd = new ArrayList<>();
+            for (EventRecord e : snd) if (e.key.segment == kr.segment) segSnd.add(e);
+            for (EventRecord e : segSnd) if (e.type == dev.dbenton.tasplayback.core.sound.SoundEvent.PLAY && kr.contains(e.key)) playTimes.add(clock.timeOf(e.key));
             ranges.add(new Range(kr, new SegmentFeed(segWorld, kr::contains), new TickTrack(segHud, e -> kr.contains(e.key)),
-                    new dev.dbenton.tasplayback.core.replay.KeyedTrack(segGui, e -> kr.contains(e.key))));
+                    new dev.dbenton.tasplayback.core.replay.KeyedTrack(segGui, e -> kr.contains(e.key)),
+                    new dev.dbenton.tasplayback.core.replay.KeyedTrack(segSnd, e -> kr.contains(e.key))));
         }
     }
 
@@ -124,6 +134,7 @@ final class LegacyReplaySession {
 
     private void openRange(int idx) {
         closeConnection();
+        sounds.stopAll();
         rangeIdx = idx;
         tickCount = 0;
         memo.main = net.minecraft.item.ItemStack.EMPTY;
@@ -174,6 +185,7 @@ final class LegacyReplaySession {
             p.processPacket(handler);
         }
         drainOutbound();
+        for (EventRecord e : ranges.get(rangeIdx).sounds.due(tickCount, frame)) sounds.apply(e);
     }
 
     private void applyHud() throws IOException {
@@ -200,7 +212,7 @@ final class LegacyReplaySession {
             if (!paused && stepIndex < frames.size()) stepIndex++;
             else if (stepIndex >= frames.size()) finished = true;
         } else {
-            if (!paused) outTime += (now - lastNanos) / 1e9 * speed;
+            if (!paused && mode == Mode.REALTIME) outTime += (now - lastNanos) / 1e9 * speed;
             if (outTime >= clock.duration()) { outTime = clock.duration(); finished = true; }
             i = Math.max(0, clock.frameAt(outTime));
             alpha = clock.alphaAt(i, outTime);
@@ -222,12 +234,15 @@ final class LegacyReplaySession {
         feedDue(a.key.frame);
         int guard = 0;
         while (tickCount < targetTick && guard++ < MAX_TICKS_PER_FRAME) {
+            sounds.tick = tickCount + 1;
             tickCount++; // GUI input of this tick is recorded with the in-progress count; it is dispatched inside runTick
             mc.runTick();
             drainOutbound();
             applyHud();
             feedDue(a.key.frame);
         }
+        sounds.tick = tickCount;
+        sounds.setPaused(paused);
         dispatchDueGui(); // leftovers, e.g. input while the game was paused (no ticks counted)
         timer.elapsedTicks = 0;
         timer.renderPartialTicks = partial;
@@ -246,6 +261,19 @@ final class LegacyReplaySession {
         if (mc.world != null) hadWorld = true;
     }
 
+    void setOutputTime(double t) { outTime = t; }
+
+    double outputTime() { return outTime; }
+
+    /** Output times of the recorded sound starts (for the export A/V sync test). */
+    private final List<Double> playTimes = new ArrayList<>();
+
+    /** True when a recorded sound starts in the output-time interval (from, to]. */
+    boolean soundStartsIn(double from, double to) {
+        for (double t : playTimes) if (t > from && t <= to) return true;
+        return false;
+    }
+
     void togglePause() { paused = !paused; }
 
     void step(int n) {
@@ -254,7 +282,11 @@ final class LegacyReplaySession {
         else outTime = clock.frameTime(Math.max(0, Math.min(frames.size() - 1, Math.max(0, shownIndex) + n)));
     }
 
-    void close() { closeConnection(); }
+    void close() {
+        sounds.stopAll();
+        sounds.setPaused(false);
+        closeConnection();
+    }
 
     String status() {
         double t = mode == Mode.STEP_FRAMES ? clock.frameTime(Math.max(0, shownIndex)) : outTime;

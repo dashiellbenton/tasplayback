@@ -16,6 +16,10 @@ import dev.dbenton.tasplayback.core.time.TimeKey;
 import net.minecraft.block.Block;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.audio.ISound;
+import net.minecraft.client.audio.ITickableSound;
+import net.minecraft.client.audio.Sound;
+import dev.dbenton.tasplayback.core.sound.SoundEvent;
 import net.minecraft.client.resources.ResourcePackRepository;
 import net.minecraft.network.Packet;
 import net.minecraft.util.ScreenShotHelper;
@@ -41,6 +45,11 @@ final class LegacyRecordingSession {
     private long tickCount;
     private long frameCounter;
     private long lastTickOfSegment;
+    private boolean inTick;
+    private long nextSoundId = 1;
+    /** Live sound instances to their recording id (weak: the manager drops finished sounds without telling us). */
+    private final java.util.Map<net.minecraft.client.audio.ISound, Long> soundIds = new java.util.WeakHashMap<>();
+    private final java.util.Map<Long, double[]> lastSoundUpdate = new java.util.HashMap<>();
 
     private LegacyRecordingSession(AsyncRecorder recorder, Path partDir, Path target, int thumbnailEvery) {
         this.recorder = recorder;
@@ -106,6 +115,7 @@ final class LegacyRecordingSession {
     }
 
     void onTickStart(Minecraft mc) {
+        inTick = true;
         if (segment < 0) return;
         if (mc.world != null && !mc.isGamePaused()) {
             tickCount++;
@@ -114,6 +124,7 @@ final class LegacyRecordingSession {
     }
 
     void onTickEnd(Minecraft mc) {
+        inTick = false;
         if (segment < 0 || mc.player == null || mc.world == null) return;
         TimeKey k = new TimeKey(segment, tickCount, 0f, frameCounter);
         recorder.offerEvent(StreamId.HUD, new EventRecord(k, HudEvents.PLAYER_TICK, LegacyPlayerState.capture(mc, mc.player, memo)));
@@ -142,6 +153,57 @@ final class LegacyRecordingSession {
         if (segment < 0) return;
         float partial = ((dev.dbenton.tasplayback.legacy.mixin.MinecraftAccessor) mc).tasp$timer().renderPartialTicks;
         recorder.offerEvent(StreamId.GUI, new EventRecord(key(partial), type, payload));
+    }
+
+    // ------------------------------------------------------------------ sound
+
+    /** Sounds started inside a client tick happen at the tick boundary; others at the current frame's partial tick. */
+    private TimeKey soundKey(Minecraft mc) {
+        return inTick ? new TimeKey(segment, tickCount, 0f, frameCounter)
+                : key(((dev.dbenton.tasplayback.legacy.mixin.MinecraftAccessor) mc).tasp$timer().renderPartialTicks);
+    }
+
+    void onSoundPlay(Minecraft mc, ISound instance, Sound sound, float volume, float pitch, float distance) {
+        if (segment < 0) return;
+        long id = nextSoundId++;
+        soundIds.put(instance, id);
+        // 1.12.2 has no listener-relative sounds; UI sounds are unattenuated sounds at the world origin
+        SoundEvent e = SoundEvent.play(id, instance.getSoundLocation().toString(), sound.getSoundLocation().toString(),
+                instance.getCategory().getName(), volume, pitch, instance.getXPosF(), instance.getYPosF(), instance.getZPosF(), false);
+        e.streaming = sound.isStreaming();
+        e.looping = instance.canRepeat();
+        e.attenuation = instance.getAttenuationType() == ISound.AttenuationType.LINEAR ? SoundEvent.ATTENUATION_LINEAR : SoundEvent.ATTENUATION_NONE;
+        e.attenuationDistance = distance;
+        e.delayTicks = instance.getRepeatDelay();
+        lastSoundUpdate.put(id, new double[] { volume, pitch, e.x, e.y, e.z });
+        recorder.offerEvent(StreamId.SOUNDS, e.toRecord(soundKey(mc)));
+    }
+
+    /** 1.12.2 sound getters are plain reads (no randomness), so the update reads them directly. */
+    void onSoundUpdate(Minecraft mc, ITickableSound instance) {
+        if (segment < 0) return;
+        Long id = soundIds.get(instance);
+        if (id == null) return;
+        double[] v = { instance.getVolume(), net.minecraft.util.math.MathHelper.clamp(instance.getPitch(), 0.5F, 2.0F),
+                instance.getXPosF(), instance.getYPosF(), instance.getZPosF() };
+        if (java.util.Arrays.equals(v, lastSoundUpdate.get(id))) return;
+        lastSoundUpdate.put(id, v);
+        recorder.offerEvent(StreamId.SOUNDS, SoundEvent.update(id, (float) v[0], (float) v[1], v[2], v[3], v[4]).toRecord(soundKey(mc)));
+    }
+
+    void onSoundStop(Minecraft mc, ISound instance) {
+        if (segment < 0) return;
+        Long id = soundIds.remove(instance);
+        if (id == null) return;
+        lastSoundUpdate.remove(id);
+        recorder.offerEvent(StreamId.SOUNDS, SoundEvent.stop(id).toRecord(soundKey(mc)));
+    }
+
+    void onSoundStopAll(Minecraft mc) {
+        if (segment < 0) return;
+        soundIds.clear();
+        lastSoundUpdate.clear();
+        recorder.offerEvent(StreamId.SOUNDS, SoundEvent.stopAll().toRecord(soundKey(mc)));
     }
 
     void onFrameRendered(Minecraft mc, float partial, float worldFov, float handFov) {

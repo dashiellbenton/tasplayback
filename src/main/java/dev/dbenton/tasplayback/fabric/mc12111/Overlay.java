@@ -3,23 +3,48 @@ package dev.dbenton.tasplayback.fabric.mc12111;
 import dev.dbenton.tasplayback.core.frame.FrameRecord;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.resources.Identifier;
 
 /**
  * Draws on top of the GUI: during replay, the recorded mouse cursor (the OS cursor never appears in the
  * framebuffer) and the replay status line; while recording, a small REC indicator.
  */
 final class Overlay {
-    private static final Identifier CURSOR = Identifier.fromNamespaceAndPath("tasplayback", "cursor");
+    /**
+     * The cursor image as ARGB pixels, read from the mod jar: without Fabric API, mod assets never reach the
+     * resource manager, so it cannot be a GUI-atlas sprite.
+     */
+    private static final int[] CURSOR = loadCursor();
+    private static final boolean SYNC_TEST = Boolean.getBoolean("tasplayback.exportSyncTest");
     private static final boolean SHOW_CURSOR = !Boolean.getBoolean("tasplayback.noCursor");
 
     private Overlay() {}
+
+    private static int[] loadCursor() {
+        try (java.io.InputStream in = Overlay.class.getResourceAsStream("/assets/tasplayback/textures/gui/sprites/cursor.png")) {
+            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(in);
+            int[] px = new int[16 * 16];
+            for (int y = 0; y < 16 && y < img.getHeight(); y++) {
+                for (int x = 0; x < 16 && x < img.getWidth(); x++) px[y * 16 + x] = img.getRGB(x, y);
+            }
+            return px;
+        } catch (java.io.IOException | RuntimeException e) {
+            dev.dbenton.tasplayback.fabric.TASPlaybackFabric.LOGGER.warn("cursor image missing", e);
+            return new int[0];
+        }
+    }
 
     static void render(Minecraft mc, GuiGraphics g) {
         TaspClient c = TaspClient.get();
         ReplaySession r = c.replay();
         if (r != null) {
+            if (SYNC_TEST && r.mode == ReplaySession.Mode.EXPORT && c.video() != null) {
+                // A/V sync test: a white frame wherever a recorded sound starts within this output frame
+                double t = r.outputTime();
+                if (r.soundStartsIn(t - c.video().frameSeconds(), t)) {
+                    g.nextStratum();
+                    g.fill(0, 0, mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight(), 0xFFFFFFFF);
+                }
+            }
             FrameRecord f = r.current;
             if (f != null && SHOW_CURSOR && (f.flags & FrameRecord.FLAG_MOUSE_GRABBED) == 0) {
                 double scale = mc.getWindow().getGuiScale();
@@ -32,10 +57,12 @@ final class Overlay {
                 g.pose().pushMatrix();
                 g.pose().translate((float) (px / scale), (float) (py / scale));
                 g.pose().scale((float) (1.0 / scale), (float) (1.0 / scale));
-                g.blitSprite(RenderPipelines.GUI_TEXTURED, CURSOR, 0, 0, 16, 16);
+                for (int i = 0; i < CURSOR.length; i++) {
+                    if ((CURSOR[i] >>> 24) != 0) g.fill(i % 16, i / 16, i % 16 + 1, i / 16 + 1, CURSOR[i]);
+                }
                 g.pose().popMatrix();
             }
-            if (!Boolean.getBoolean("tasplayback.cleanOutput")) {
+            if (!Boolean.getBoolean("tasplayback.cleanOutput") && r.mode != ReplaySession.Mode.EXPORT) {
                 g.nextStratum();
                 g.drawString(mc.font, r.status(), 4, mc.getWindow().getGuiScaledHeight() - 12, 0xFFFFFFFF);
             }

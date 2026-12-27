@@ -14,9 +14,13 @@ version = "$modVersion+$mcVersion"
 
 // Large per-era differences live in their own packages (fabric/<era>/) with their own mixin config.
 // A node compiles only its era; nodes without one get the common bootstrap only (until ported, see PLAN M6).
-val allEras = listOf("mc12111")
+val allEras = listOf("mc1144", "mc1165", "mc1201", "mc12111", "mc263")
 val era: String? = when (mcVersion) {
+    "1.14.4" -> "mc1144"
+    "1.16.5" -> "mc1165"
+    "1.20.1" -> "mc1201"
     "1.21.11" -> "mc12111"
+    "26.3" -> "mc263"
     else -> null
 }
 sourceSets.main {
@@ -67,6 +71,7 @@ tasks {
     withType<JavaCompile>().configureEach {
         if (javaVersion > 8) options.release = javaVersion
         options.encoding = "UTF-8"
+        options.compilerArgs.addAll(listOf("-Xmaxerrs", "1000"))
     }
 
     processResources {

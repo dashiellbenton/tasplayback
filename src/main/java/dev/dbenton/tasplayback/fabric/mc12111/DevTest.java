@@ -79,6 +79,8 @@ final class DevTest {
         phase = 1;
         // tutorial hints react to live input and animate on wall-clock time; keep them out of the comparison
         mc.options.tutorialStep = net.minecraft.client.tutorial.TutorialSteps.NONE;
+        // on a desktop the dev window may start unfocused; the pause menu must not open by itself
+        mc.options.pauseOnLostFocus = false;
         try {
             Path dir = mc.getLevelSource().getBaseDir().resolve(WORLD);
             if (Files.exists(dir)) deleteTree(dir);
@@ -104,6 +106,8 @@ final class DevTest {
         if (tick == 5) p.connection.sendCommand("give @s minecraft:stone 32");
         if (tick == 6) p.connection.sendCommand("give @s minecraft:oak_planks 16");
         if (tick == 7) p.connection.sendCommand("time set 6000");
+        // low-tickrate run for the export test: game time then runs slower than wall time
+        if (tick == 8 && Integer.getInteger("tasplayback.devtestTickRate", 0) > 0) p.connection.sendCommand("tick rate " + Integer.getInteger("tasplayback.devtestTickRate"));
         key(o.keyUp, tick >= 20 && tick < 90);
         if (tick >= 30 && tick < 70) p.turn(6.0, 0.0);
         key(o.keyJump, tick >= 60 && tick < 64);
